@@ -31,10 +31,13 @@ interface EngineCallbacks {
   reconcileOwnership?: (snapshot: SessionSnapshot) => Promise<SessionSnapshot | null>;
   onComplete?: (summary: SessionSummary) => void;
   onDailyLimitReached?: () => void;
+  onWaitingForDailySlot?: () => void;
   onDailyUsageUpdated?: (usage: DailyUsage) => void;
   canCountProgress?: () => boolean;
   onError?: (message: string) => void;
 }
+
+type ViewportSelection = "first" | "nearest";
 
 type StateListener = (state: DeckViewState) => void;
 
@@ -56,7 +59,9 @@ export class DeckEngine {
   private readonly listeners = new Set<StateListener>();
   private observerCleanup: (() => void) | null = null;
   private scrollRafId = 0;
+  private feedScrollOffsets: number[] = [];
   private persistTimerId: number | null = null;
+  private firstViewRetryId: number | null = null;
   private routePauseReason: PauseReason = null;
   private generation = 0;
   private pendingFocus: Promise<boolean> | null = null;
@@ -141,11 +146,11 @@ export class DeckEngine {
       return false;
     }
     const feedItems = this.adapter.getFeedItems();
-    if (!feedItems.length) {
+    const resumed = Boolean(snapshot && snapshot.adapterId === this.adapter.id);
+    if (resumed ? !feedItems.some((item) => this.getProgressKey(item)) : !this.selectViewportHandle(feedItems, "first")) {
       return false;
     }
 
-    const resumed = Boolean(snapshot && snapshot.adapterId === this.adapter.id);
     const stats = resumed && snapshot ? { ...snapshot.stats } : { ...EMPTY_STATS };
     const viewedSet = new Set(stats.viewedPostIds);
     const nextSnapshot: SessionSnapshot = {
@@ -183,10 +188,9 @@ export class DeckEngine {
     for (const key of nextSnapshot.stats.viewedPostIds) viewedSet.add(key);
     // Present already-charged progress before applying either cap to recovery.
     const pendingHandle = this.adapter.getFeedItems().find((handle) => nextSnapshot.pendingPresentations?.some((pending) =>
-      pending.progressKey === (this.adapter.getProgressKey ? this.adapter.getProgressKey(handle) : handle.id) &&
+      pending.progressKey === this.getProgressKey(handle) &&
       (!pending.postId || pending.postId === handle.id)));
-    if (pendingHandle && await this.applyFocusedHandle(pendingHandle, false)) {
-      this.adapter.focusItem(pendingHandle);
+    if (pendingHandle && await this.applyFocusedHandle(pendingHandle, "navigate")) {
       if (this.state && this.state.snapshot.phase !== "completed") {
         this.attachObserver();
         this.attachWindowTracking();
@@ -216,7 +220,7 @@ export class DeckEngine {
 
     if (resumed) {
       await this.focusNearestToViewportCenter(true);
-    } else if (!await this.focusFirstVisible(true)) {
+    } else if (!await this.focusViewport("first", true)) {
       await this.focusNearestToViewportCenter(true);
     }
     this.emit();
@@ -313,154 +317,79 @@ export class DeckEngine {
     };
   }
 
-  async next(): Promise<boolean> {
-    if (!this.state || this.state.snapshot.phase !== "active") {
-      return false;
-    }
+  next(): Promise<boolean> {
+    return this.move(1);
+  }
 
-    const items = this.adapter.getFeedItems();
-    if (!items.length) {
-      return false;
-    }
+  previous(): Promise<boolean> {
+    return this.move(-1);
+  }
+
+  private async move(direction: 1 | -1): Promise<boolean> {
+    if (this.state?.snapshot.phase !== "active") return false;
+
+    const items = this.adapter.getFeedItems().filter((item) => this.getProgressKey(item));
+    if (!items.length) return false;
 
     const currentId = this.state.snapshot.focusedPostId;
-    const currentIndex = currentId ? items.findIndex((item) => item.element === this.focusedHandle?.element && item.id === currentId) : -1;
-    const nextHandle = items[currentIndex + 1] ?? null;
-
-    if (!nextHandle) {
-      this.adapter.triggerLazyLoad?.(items[Math.max(0, currentIndex)]);
+    let index = items.findIndex((item) => item.id === currentId && item.element === this.focusedHandle?.element);
+    // X may remount the focused card while keeping the same post at this position.
+    if (index < 0) index = items.findIndex((item) => item.id === currentId);
+    const target = items[index + direction];
+    if (!target) {
+      if (direction === 1) this.adapter.triggerLazyLoad?.(items[items.length - 1]);
       return false;
     }
-
-    const moved = await this.applyFocusedHandle(nextHandle, true);
-    if (moved) {
-      this.adapter.focusItem(nextHandle);
-    }
-    return moved;
+    return this.applyFocusedHandle(target, "navigate");
   }
 
-  async previous(): Promise<boolean> {
-    if (!this.state || this.state.snapshot.phase !== "active") {
-      return false;
-    }
-
-    const items = this.adapter.getFeedItems();
-    if (!items.length) {
-      return false;
-    }
-
-    const currentId = this.state.snapshot.focusedPostId;
-    const currentIndex = currentId ? items.findIndex((item) => item.element === this.focusedHandle?.element && item.id === currentId) : -1;
-    const previousHandle = currentIndex > 0 ? items[currentIndex - 1] : null;
-
-    if (!previousHandle) {
-      return false;
-    }
-
-    const moved = await this.applyFocusedHandle(previousHandle, true);
-    if (moved) {
-      this.adapter.focusItem(previousHandle);
-    }
-    return moved;
+  private getProgressKey(handle: PostHandle): string | null {
+    return this.adapter.getProgressKey ? this.adapter.getProgressKey(handle) : handle.id;
   }
 
-  async focusNearestToViewportCenter(force = false, countView = true): Promise<boolean> {
-    if (!this.state || this.state.snapshot.phase !== "active") {
-      return false;
-    }
-
-    const handles = this.adapter.getFeedItems();
-    if (!handles.length) {
-      return false;
-    }
-
-    const visible = handles
-      .map((handle) => ({ handle, rect: handle.element.getBoundingClientRect() }))
-      .filter(({ rect }) => rect.bottom > 0 && rect.top < window.innerHeight && rect.height > 20);
-    if (!visible.length) {
-      return false;
-    }
-
-    const topmostVisible = [...visible].sort((left, right) => {
-      if (left.rect.top === right.rect.top) {
-        return left.rect.left - right.rect.left;
+  private selectViewportHandle(handles: PostHandle[], selection: ViewportSelection): PostHandle | null {
+    const fromTop = selection === "first" || this.getFeedScrollOffsets().every((offset) => offset <= 2);
+    const center = window.innerHeight / 2;
+    let best: { handle: PostHandle; score: number; left: number } | null = null;
+    for (const handle of handles) {
+      const rect = handle.element.getBoundingClientRect();
+      if (rect.bottom <= 0 || rect.top >= window.innerHeight || rect.height <= 20 || !this.getProgressKey(handle)) continue;
+      // While reading a tall post its midpoint can be far offscreen even though it fills the viewport.
+      if (!fromTop && rect.top <= center && rect.bottom > center) return handle;
+      const score = fromTop ? rect.top : Math.abs(rect.top + rect.height / 2 - center);
+      if (!best || score < best.score || (fromTop && score === best.score && rect.left < best.left)) {
+        best = { handle, score, left: rect.left };
       }
-      return left.rect.top - right.rect.top;
-    })[0]?.handle;
-    if (!topmostVisible) {
-      return false;
     }
-
-    let nextHandle = topmostVisible;
-    if (!this.isNearFeedTop()) {
-      const viewportCenter = window.innerHeight / 2;
-      let best: { handle: PostHandle; distance: number } | null = null;
-
-      for (const item of visible) {
-        const center = item.rect.top + item.rect.height / 2;
-        const distance = Math.abs(center - viewportCenter);
-        if (!best || distance < best.distance) {
-          best = { handle: item.handle, distance };
-        }
-      }
-
-      if (!best) {
-        return false;
-      }
-
-      nextHandle = best.handle;
-    }
-
-    if (!force && this.state.snapshot.focusedPostId === nextHandle.id && this.focusedHandle?.element === nextHandle.element) {
-      return true;
-    }
-
-    return this.applyFocusedHandle(nextHandle, countView);
+    return best?.handle ?? null;
   }
 
-  private async focusFirstVisible(countView = true): Promise<boolean> {
-    if (!this.state || this.state.snapshot.phase !== "active") {
-      return false;
-    }
-
-    const handles = this.adapter.getFeedItems();
-    if (!handles.length) {
-      return false;
-    }
-
-    const visible = handles
-      .map((handle) => ({ handle, rect: handle.element.getBoundingClientRect() }))
-      .filter(({ rect }) => rect.bottom > 0 && rect.top < window.innerHeight && rect.height > 20)
-      .sort((left, right) => {
-        if (left.rect.top === right.rect.top) {
-          return left.rect.left - right.rect.left;
-        }
-        return left.rect.top - right.rect.top;
-      });
-
-    const firstVisible = visible[0]?.handle;
-    if (!firstVisible) {
-      return false;
-    }
-
-    return this.applyFocusedHandle(firstVisible, countView);
+  focusNearestToViewportCenter(force = false, _countView = true): Promise<boolean> {
+    return this.focusViewport("nearest", force);
   }
 
-  async restoreFocus(postId: string | null, countView = false): Promise<boolean> {
-    if (!postId || !this.state) {
-      return false;
-    }
+  private async focusViewport(selection: ViewportSelection, force: boolean): Promise<boolean> {
+    if (this.state?.snapshot.phase !== "active" || (!this.focusedHandle && this.firstViewRetryId !== null)) return false;
+    const target = this.selectViewportHandle(this.adapter.getFeedItems(), selection);
+    if (!target) return false;
+    if (!force && target.id === this.focusedHandle?.id && target.element === this.focusedHandle.element) return true;
 
+    return this.applyFocusedHandle(target, selection);
+  }
+
+  private retryFirstView(selection: ViewportSelection): void {
+    if (this.firstViewRetryId !== null) return;
+    this.callbacks.onWaitingForDailySlot?.();
+    this.firstViewRetryId = window.setTimeout(() => {
+      this.firstViewRetryId = null;
+      if (!this.focusedHandle) void this.focusViewport(selection, true);
+    }, 2000);
+  }
+
+  async restoreFocus(postId: string | null, _countView = false): Promise<boolean> {
+    if (!postId || !this.state) return false;
     const handle = this.findHandleById(postId);
-    if (!handle) {
-      return false;
-    }
-
-    const restored = await this.applyFocusedHandle(handle, countView);
-    if (restored) {
-      this.adapter.focusItem(handle);
-    }
-    return restored;
+    return handle ? this.applyFocusedHandle(handle, "navigate") : false;
   }
 
   async runAction(action: AdapterAction, userGesture = false): Promise<ActionResult> {
@@ -525,7 +454,7 @@ export class DeckEngine {
     return { ok: false, message: "Unsupported action." };
   }
 
-  private async applyFocusedHandle(handle: PostHandle, _countView: boolean): Promise<boolean> {
+  private async applyFocusedHandle(handle: PostHandle, selection: ViewportSelection | "navigate"): Promise<boolean> {
     if (!this.state || this.state.snapshot.phase !== "active" || this.pendingFocus || this.callbacks.canCountProgress?.() === false) {
       return false;
     }
@@ -533,14 +462,22 @@ export class DeckEngine {
     const state = this.state;
     const generation = this.generation;
     // Restoration only skips progress that this session has already viewed.
-    const progressKey = this.adapter.getProgressKey ? this.adapter.getProgressKey(handle) : handle.id;
+    const progressKey = this.getProgressKey(handle);
+    if (!progressKey) return false;
     let isNew = false;
     let pendingPresentation = false;
     const revision = this.dailyContextRevision;
-    let view = { sessionId: state.snapshot.sessionId!, requestId: crypto.randomUUID(), progressKey: progressKey ?? "", postId: handle.id };
-    const isCurrent = () => this.state === state && this.generation === generation && state.snapshot.phase === "active" &&
-      this.callbacks.canCountProgress?.() !== false &&
-      this.adapter.getFeedItems().some((item) => item.element === handle.element && item.id === handle.id);
+    let view = { sessionId: state.snapshot.sessionId!, requestId: crypto.randomUUID(), progressKey, postId: handle.id };
+    const isCurrent = () => {
+      if (this.state !== state || this.generation !== generation || state.snapshot.phase !== "active" ||
+        this.callbacks.canCountProgress?.() === false) return false;
+      const items = this.adapter.getFeedItems();
+      // A scroll or re-render can move an automatic target away while its charge is in flight.
+      const current = selection === "navigate"
+        ? items.find((item) => item.element === handle.element && item.id === handle.id)
+        : this.selectViewportHandle(items, selection);
+      return current?.element === handle.element && current.id === handle.id && this.getProgressKey(current) === progressKey;
+    };
     const updateContext = (result: { limits: DailyLimitsConfig; usage: DailyUsage }) => {
       if (revision === this.dailyContextRevision) {
         this.dailyLimits = result.limits;
@@ -550,7 +487,7 @@ export class DeckEngine {
     const task = async (): Promise<boolean> => {
       if (this.callbacks.reconcileOwnership && !await this.reconcileOwnership()) return false;
       if (!isCurrent()) return false;
-      isNew = Boolean(progressKey && !state.viewedIdSet.has(progressKey));
+      isNew = !state.viewedIdSet.has(progressKey);
       pendingPresentation = state.snapshot.pendingPresentations?.some((pending) => pending.progressKey === progressKey) ?? false;
       if (state.snapshot.pendingPresentations?.length && !pendingPresentation) return false;
       if (isNew && state.snapshot.config.postLimit > 0 && state.snapshot.stats.viewedCount >= state.snapshot.config.postLimit) {
@@ -564,11 +501,12 @@ export class DeckEngine {
             const reservation = await reserveDailyView(view);
             updateContext(reservation);
             if (!reservation.allowed || !isCurrent()) {
-              updateContext(await this.releaseView(view));
+              if (reservation.allowed) updateContext(await this.releaseView(view));
+              else this.unsettledViews.delete(view.requestId);
               this.checkDailyLimits();
-              if (isCurrent()) {
-                await this.pause("manual");
-                this.callbacks.onError?.("Unable to reserve this post. Start the session again to retry.");
+              // Releasing another tab's hold doesn't change daily usage or wake this tab.
+              if (!reservation.allowed && !this.focusedHandle && isCurrent()) {
+                this.retryFirstView(selection === "first" ? "first" : "nearest");
               }
               this.emit();
               return false;
@@ -582,7 +520,7 @@ export class DeckEngine {
                 continue;
               }
               this.checkDailyLimits();
-              if (isCurrent()) {
+              if (!result.allowed && isCurrent()) {
                 await this.pause("manual");
                 this.callbacks.onError?.("Unable to record this post. Start the session again to retry.");
               }
@@ -603,11 +541,16 @@ export class DeckEngine {
       this.focusedHandle = handle;
       state.snapshot.focusedPostId = handle.id;
       state.snapshot.updatedAt = Date.now();
-      if (isNew && progressKey) {
+      if (isNew) {
         state.viewedIdSet.add(progressKey);
         state.snapshot.stats.viewedPostIds = [...state.viewedIdSet];
         state.snapshot.stats.viewedCount = state.viewedIdSet.size;
         this.callbacks.onDailyUsageUpdated?.(this.dailyUsage);
+      }
+      if (selection === "navigate") {
+        this.adapter.focusItem(handle);
+        // Ignore the scroll event produced by centering this explicit selection.
+        this.feedScrollOffsets = this.getFeedScrollOffsets();
       }
       if (isNew || pendingPresentation) {
         this.emit();
@@ -719,55 +662,38 @@ export class DeckEngine {
   }
 
   private attachWindowTracking(): void {
-    const onViewportChange = () => {
-      if (this.scrollRafId) {
-        return;
-      }
-
-      this.scrollRafId = window.requestAnimationFrame(() => {
+    this.feedScrollOffsets = this.getFeedScrollOffsets();
+    let resized = false;
+    const onViewportChange = (event: Event) => {
+      resized ||= event.type === "resize";
+      if (this.scrollRafId) return;
+      const generation = this.generation;
+      const frame = window.requestAnimationFrame(async () => {
+        // Coalesce movement during a charge, then pick from the latest viewport.
+        if (this.pendingFocus) await this.pendingFocus;
+        if (this.scrollRafId !== frame) return;
         this.scrollRafId = 0;
-        void this.focusNearestToViewportCenter(false);
+        const offsets = this.getFeedScrollOffsets();
+        const moved = offsets.some((offset, index) => offset !== this.feedScrollOffsets[index]);
+        this.feedScrollOffsets = offsets;
+        const lostFocus = resized && !this.isHandleVisible(this.focusedHandle);
+        resized = false;
+        if ((moved || lostFocus) && generation === this.generation) await this.focusNearestToViewportCenter();
       });
+      this.scrollRafId = frame;
     };
 
-    const scrollOptions: AddEventListenerOptions = { passive: true, capture: true };
-    const keyOptions: AddEventListenerOptions = { capture: true };
-    const timelineScroller = document.querySelector("[data-testid='primaryColumn']");
-    const mainScroller = document.querySelector("main");
-    const rootScroller = document.scrollingElement;
-    const scrollTargets: EventTarget[] = [document, window];
-    if (rootScroller) {
-      scrollTargets.push(rootScroller);
-    }
-    if (mainScroller) {
-      scrollTargets.push(mainScroller);
-    }
-    if (timelineScroller) {
-      scrollTargets.push(timelineScroller);
-    }
-    const uniqueScrollTargets = Array.from(new Set(scrollTargets));
-
-    for (const target of uniqueScrollTargets) {
-      target.addEventListener("scroll", onViewportChange, scrollOptions);
-    }
-    document.addEventListener("wheel", onViewportChange, scrollOptions);
-    document.addEventListener("touchmove", onViewportChange, scrollOptions);
-    document.addEventListener("keydown", onViewportChange, keyOptions);
-
-    window.addEventListener("resize", onViewportChange, { passive: true });
-
+    // Capture covers nested timeline scrollers, including ones replaced by X.
+    const options: AddEventListenerOptions = { passive: true, capture: true };
+    document.addEventListener("scroll", onViewportChange, options);
+    window.addEventListener("scroll", onViewportChange, options);
+    window.addEventListener("resize", onViewportChange, options);
     const cleanup = this.observerCleanup;
     this.observerCleanup = () => {
       cleanup?.();
-
-      for (const target of uniqueScrollTargets) {
-        target.removeEventListener("scroll", onViewportChange, scrollOptions);
-      }
-      document.removeEventListener("wheel", onViewportChange, scrollOptions);
-      document.removeEventListener("touchmove", onViewportChange, scrollOptions);
-      document.removeEventListener("keydown", onViewportChange, keyOptions);
-
-      window.removeEventListener("resize", onViewportChange);
+      document.removeEventListener("scroll", onViewportChange, options);
+      window.removeEventListener("scroll", onViewportChange, options);
+      window.removeEventListener("resize", onViewportChange, options);
       if (this.scrollRafId) {
         window.cancelAnimationFrame(this.scrollRafId);
         this.scrollRafId = 0;
@@ -811,39 +737,13 @@ export class DeckEngine {
     return rect.bottom > 0 && rect.top < window.innerHeight && rect.height > 20;
   }
 
-  private isNearFeedTop(): boolean {
-    const epsilonPx = 2;
-    const offsets: number[] = [];
-    const pushOffset = (value: number | null | undefined): void => {
-      if (typeof value !== "number" || !Number.isFinite(value)) {
-        return;
-      }
-      offsets.push(Math.max(0, value));
-    };
-
-    const windowTop = typeof window.scrollY === "number" ? window.scrollY : window.pageYOffset;
-    pushOffset(windowTop);
-
-    const candidateNodes = [
-      document.querySelector<HTMLElement>("[data-testid='primaryColumn']"),
-      document.querySelector<HTMLElement>("main"),
-      document.scrollingElement as HTMLElement | null,
-      document.documentElement,
-      document.body
-    ].filter((node): node is HTMLElement => Boolean(node));
-
-    const uniqueNodes = Array.from(new Set(candidateNodes));
-    for (const node of uniqueNodes) {
-      if (node.scrollHeight > node.clientHeight + epsilonPx || node.scrollTop > epsilonPx) {
-        pushOffset(node.scrollTop);
-      }
-    }
-
-    if (!offsets.length) {
-      return true;
-    }
-
-    return offsets.every((offset) => offset <= epsilonPx);
+  private getFeedScrollOffsets(): number[] {
+    return [
+      window.scrollY ?? window.pageYOffset ?? 0,
+      document.scrollingElement?.scrollTop ?? 0,
+      document.querySelector("main")?.scrollTop ?? 0,
+      document.querySelector("[data-testid='primaryColumn']")?.scrollTop ?? 0
+    ];
   }
 
   private persistSoon(): void {
@@ -884,6 +784,11 @@ export class DeckEngine {
   private teardown(): void {
     this.observerCleanup?.();
     this.observerCleanup = null;
+
+    if (this.firstViewRetryId !== null) {
+      window.clearTimeout(this.firstViewRetryId);
+      this.firstViewRetryId = null;
+    }
 
     if (this.persistTimerId !== null) {
       window.clearTimeout(this.persistTimerId);

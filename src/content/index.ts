@@ -3,7 +3,7 @@ import { getXMutationCards, hasXFeedMutation, isXAdUnit, X_CARD_SELECTOR, X_FEED
 import { AdapterRegistry } from "@/core/adapter-registry";
 import { ActionDispatcher } from "@/core/action-dispatcher";
 import { isDailyLimitReached, millisecondsUntilMidnight } from "@/core/daily-counter";
-import { DeckEngine } from "@/core/deck-engine";
+import { DeckEngine, type DeckViewState } from "@/core/deck-engine";
 import { resolveSessionStartConfig } from "@/core/session-config";
 import { installKeyboardShortcuts } from "@/content/keyboard";
 import { OverlayController } from "@/content/overlay/overlay";
@@ -899,6 +899,16 @@ function isAllowedCardUnchanged(card: HTMLElement): boolean {
   return shown && adapter.getHandleId(card) === allowedId;
 }
 
+async function reconcileFocusedPost(currentEngine: DeckEngine, view: DeckViewState | null): Promise<void> {
+  const rect = view?.focusedHandle?.element.getBoundingClientRect();
+  const visible = rect && rect.bottom > 0 && rect.top < window.innerHeight && rect.height > 20;
+  if (view?.snapshot.phase === "active" && !visible && document.visibilityState === "visible") {
+    await currentEngine.focusNearestToViewportCenter(true);
+    view = currentEngine.getViewState();
+  }
+  if (engine === currentEngine) applyFocusLayer(view);
+}
+
 function ensureFeedMutationObserver(): void {
   if (feedMutationObserver) {
     return;
@@ -948,7 +958,7 @@ function ensureFeedMutationObserver(): void {
         }
 
         const currentEngine = engine;
-        let view = currentEngine?.getViewState() ?? null;
+        const view = currentEngine?.getViewState() ?? null;
         setAuxiliaryUiHidden(postLimitExploreMode ? false : isFeedRoute(window.location.href), true, view?.feedItems);
 
         if (postLimitExploreMode) {
@@ -963,17 +973,11 @@ function ensureFeedMutationObserver(): void {
 
         if (feedLocked) {
           setFeedLocked(true, true, view?.feedItems);
-          return;
+          // An active session can be waiting for its first identifiable, visible card.
+          if (startInFlight || view?.snapshot.phase !== "active" || view.focusedHandle) return;
         }
 
-        if (!currentEngine) return;
-        const focusedRect = view?.focusedHandle?.element.getBoundingClientRect();
-        const focusVisible = focusedRect && focusedRect.bottom > 0 && focusedRect.top < window.innerHeight && focusedRect.height > 20;
-        if (view?.snapshot.phase === "active" && !focusVisible) {
-          await currentEngine.focusNearestToViewportCenter(true);
-          view = currentEngine.getViewState();
-        }
-        if (engine === currentEngine) applyFocusLayer(view);
+        if (currentEngine) await reconcileFocusedPost(currentEngine, view);
       })().finally(() => {
         feedMutationRafId = feedMutationPending ? window.requestAnimationFrame(reconcile) : 0;
       });
@@ -1389,7 +1393,7 @@ function registerVideoPlaybackStabilityGuard(): void {
 }
 
 async function maybeShowPrompt(): Promise<void> {
-  if (!adapter || engine || !isFeedRoute(window.location.href)) {
+  if (!adapter || engine || document.visibilityState !== "visible" || !isFeedRoute(window.location.href)) {
     return;
   }
 
@@ -1476,7 +1480,8 @@ async function startSession(overrides: Partial<SessionConfig> = {}, resumeSnapsh
 
 async function runSessionStart(overrides: Partial<SessionConfig>, resumeSnapshot: SessionSnapshot | null | undefined, generation: number): Promise<boolean> {
   const route = routeGeneration;
-  const isCurrent = () => generation === startGeneration && route === routeGeneration && isFeedRoute(window.location.href);
+  const isCurrent = () => generation === startGeneration && route === routeGeneration &&
+    document.visibilityState === "visible" && isFeedRoute(window.location.href);
   if (!adapter || !isCurrent()) {
     return false;
   }
@@ -1555,6 +1560,7 @@ async function runSessionStart(overrides: Partial<SessionConfig>, resumeSnapshot
       showDailyLimitModal(engine?.getDailyUsage() ?? null);
       setStatus("Daily limit reached.");
     },
+    onWaitingForDailySlot: () => setStatus("Another tab is using the last daily slot. Retrying shortly."),
     onError: (message) => {
       setStatus(message);
       if (engine === localEngine && !localEngine.getViewState()?.focusedHandle) {
@@ -1562,7 +1568,8 @@ async function runSessionStart(overrides: Partial<SessionConfig>, resumeSnapshot
         setFeedLocked(true, true);
       }
     },
-    canCountProgress: () => engine === localEngine && isFeedRoute(window.location.href) && siteSettings?.enabled === true && !isFollowingFeedBypassActive()
+    canCountProgress: () => engine === localEngine && document.visibilityState === "visible" &&
+      isFeedRoute(window.location.href) && siteSettings?.enabled === true && !isFollowingFeedBypassActive()
   });
 
   engine = localEngine;
@@ -2078,7 +2085,7 @@ function registerMessageHandlers(): void {
   });
 }
 
-async function refreshDailyContext(): Promise<void> {
+async function refreshDailyContext(recoverVisibleFocus = false): Promise<void> {
   if (!adapter) {
     return;
   }
@@ -2107,7 +2114,11 @@ async function refreshDailyContext(): Promise<void> {
       if (view?.snapshot.phase === "paused" && view.snapshot.pauseReason === "limit") {
         await resumeFromRoutePrompt();
       }
-      applyFocusLayer(engine?.getViewState() ?? null);
+      if (recoverVisibleFocus && engine && !startInFlight) {
+        await reconcileFocusedPost(engine, engine.getViewState());
+      } else {
+        applyFocusLayer(engine?.getViewState() ?? null);
+      }
     } else {
       await maybeShowPrompt();
     }
@@ -2127,7 +2138,7 @@ function registerDailyRefresh(): void {
   const onActivation = () => {
     if (document.visibilityState === "visible") {
       scheduleMidnight();
-      void refreshDailyContext();
+      void refreshDailyContext(true);
     }
   };
   document.addEventListener("visibilitychange", onActivation);
@@ -2194,7 +2205,7 @@ function registerStorageWatchers(): void {
 }
 
 async function maybeResumeSession(): Promise<void> {
-  if (!adapter || !isFeedRoute(window.location.href)) {
+  if (!adapter || document.visibilityState !== "visible" || !isFeedRoute(window.location.href)) {
     return;
   }
 

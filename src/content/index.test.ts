@@ -77,7 +77,7 @@ vi.mock("@/adapters/x-adapter", () => ({ XAdapter: class {
   isFeedPage = (url: string) => new URL(url).pathname === "/home";
   isDetailPage = (url: string) => url.includes("/status/");
   getFeedItems = () => { state.scans += 1; return state.items; };
-  getProgressKey = (handle: PostHandle) => handle.id;
+  getProgressKey = (handle: PostHandle) => handle.id.startsWith("provisional-") ? null : handle.id;
   getHandleId = (element: HTMLElement) => state.items.find((item) => item.element === element)?.id ?? null;
   getPostMeta = () => null;
   focusItem = () => undefined;
@@ -223,7 +223,7 @@ describe("content runtime gating and route reconciliation", () => {
       }
     };
     vi.stubGlobal("document", {
-      ...doc, ...eventTarget, body: root, scrollingElement: root,
+      ...doc, ...eventTarget, get visibilityState() { return doc.visibilityState; }, body: root, scrollingElement: root,
       head: { append: (style: FixtureElement) => styles.push(style) },
       createElement: () => new FixtureElement(),
       getElementById: (id: string) => styles.find((style) => style.id === id),
@@ -375,6 +375,86 @@ describe("content runtime gating and route reconciliation", () => {
     expect(await first).toEqual({ ok: false, data: { started: false } });
     expect(await second).toEqual({ ok: false, data: { started: false } });
     expect(state.overlay?.view).toBeNull();
+  });
+
+  it("keeps a hydrating card locked until its own post can be counted", async () => {
+    const card = state.items[0].element;
+    state.items = [{ id: "provisional-1", element: card }];
+    const starting = state.messageListener!({ type: "focusdeck:start-session", payload: { postLimit: 2 } });
+    await settle();
+    state.items[0].id = "provisional-2";
+    mutation(card);
+    await vi.advanceTimersByTimeAsync(150);
+    expect(card.hasAttribute("data-focusdeck-locked")).toBe(true);
+    expect(state.context.usage.global.postsViewed).toBe(0);
+
+    state.items[0].id = "a";
+    mutation(card);
+    await vi.advanceTimersByTimeAsync(150);
+    await starting;
+    expect(card.hasAttribute("data-focusdeck-focused")).toBe(true);
+    expect(state.overlay?.view?.snapshot.stats.viewedPostIds).toEqual(["a"]);
+    expect(state.context.usage.global.postsViewed).toBe(1);
+  });
+
+  it("explains a held daily allowance and retries a locked first post without user input", async () => {
+    state.context.limits.global.maxPosts = 1;
+    state.viewRead = async () => ({ ...structuredClone(state.context), allowed: false, denialReason: "limit" });
+    await start();
+    expect(state.overlay?.status).toContain("Retrying");
+    expect(state.reservations).toHaveLength(1);
+    expect(state.items[0].element.hasAttribute("data-focusdeck-locked")).toBe(true);
+
+    for (let i = 0; i < 5; i++) {
+      mutation(state.items[0].element);
+      await vi.advanceTimersByTimeAsync(16);
+    }
+    expect(state.reservations).toHaveLength(1);
+    state.viewRead = null;
+    await vi.advanceTimersByTimeAsync(2000);
+    expect(state.reservations).toHaveLength(2);
+    expect(state.context.usage.global.postsViewed).toBe(1);
+    expect(state.overlay?.daily).toBe(true);
+  });
+
+  it("waits for the tab to become visible before counting a recycled post", async () => {
+    await start(2);
+    doc.visibilityState = "hidden";
+    const card = state.items[0].element;
+    state.items[0] = { id: "c", element: card };
+    mutation(card);
+    await vi.advanceTimersByTimeAsync(20);
+    expect(state.context.usage.global.postsViewed).toBe(1);
+    expect(card.hasAttribute("data-focusdeck-hidden")).toBe(true);
+
+    doc.visibilityState = "visible";
+    for (const callback of events.get("visibilitychange") ?? []) callback({});
+    await settle();
+    expect(state.context.usage.global.postsViewed).toBe(2);
+    expect(card.hasAttribute("data-focusdeck-post-limit-blocked")).toBe(false);
+    expect(state.items[1].element.hasAttribute("data-focusdeck-post-limit-blocked")).toBe(true);
+  });
+
+  it("recovers the same session if the tab is hidden during its first reservation", async () => {
+    let finish!: (result: DailyViewResult) => void;
+    state.viewRead = () => new Promise((resolve) => { finish = resolve; });
+    const starting = state.messageListener!({ type: "focusdeck:start-session", payload: { postLimit: 3 } });
+    await settle();
+    const sessionId = state.snapshot!.sessionId;
+    doc.visibilityState = "hidden";
+    state.viewRead = null;
+    finish({ ...structuredClone(state.context), allowed: true });
+    await starting;
+    expect(state.context.usage.global.postsViewed).toBe(0);
+    expect(state.clears).toBe(0);
+
+    doc.visibilityState = "visible";
+    for (const callback of events.get("visibilitychange") ?? []) callback({});
+    await settle();
+    expect(state.overlay?.view?.snapshot).toMatchObject({
+      sessionId, config: { postLimit: 3 }, stats: { viewedPostIds: ["a"] }
+    });
+    expect(state.context.usage.global.postsViewed).toBe(1);
   });
 
   it("immediately reconciles cards recycled to an unseen identity", async () => {

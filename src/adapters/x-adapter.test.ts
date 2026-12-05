@@ -42,6 +42,12 @@ describe("x-adapter permalink resolution", () => {
 
     expect(permalink).toBe("https://x.com/i/status/1899930306353080500");
   });
+
+  it("recognizes i/web/status permalinks without a timestamp", () => {
+    expect(resolveBestXPermalink([{ url: "https://x.com/i/web/status/123?ref_src=timeline" }])).toBe(
+      "https://x.com/i/web/status/123"
+    );
+  });
 });
 
 import { afterEach, vi } from "vitest";
@@ -117,7 +123,8 @@ function setupCards(cards: CardFixture[]): void {
   vi.stubGlobal("Element", CardFixture);
 }
 function asHandle(element: CardFixture) {
-  return { id: "fixture", element: element as unknown as HTMLElement };
+  const card = element as unknown as HTMLElement;
+  return { id: new XAdapter().getHandleId(card), element: card };
 }
 
 afterEach(() => vi.unstubAllGlobals());
@@ -187,6 +194,41 @@ describe("X card enumeration, progress and action safety", () => {
     root.links = [new LinkFixture(root, "https://x.com/alice/status/1/photo/1"), new LinkFixture(root, "https://x.com/bob/status/2", true, true)];
     expect(new XAdapter().getPermalink(asHandle(root))).toBe("https://x.com/alice/status/1");
     expect(new XAdapter().getProgressKey(asHandle(root))).toBe("1");
+  });
+
+  it("keeps a hydrating card enumerable and uncounted until its own status link arrives", () => {
+    const root = card("99");
+    const [ownLink] = root.links;
+    root.links = [];
+    setupCards([root]);
+    const adapter = new XAdapter();
+    const progress = () => {
+      const [handle] = adapter.getFeedItems();
+      expect(handle.element).toBe(root);
+      return adapter.getProgressKey(handle);
+    };
+    expect(progress()).toBeNull();
+    root.textContent = "The rest of the post loaded";
+    expect(progress()).toBeNull();
+
+    const mentioned = new LinkFixture(root, "https://x.com/mentioned/status/13");
+    mentioned.body = true;
+    root.links.push(mentioned, new LinkFixture(root, "https://x.com/quoted/status/12", true, true));
+    expect(progress()).toBeNull();
+    root.links.push(ownLink);
+    expect(progress()).toBe("99");
+    root.links = [mentioned];
+    expect(progress()).toBeNull();
+    root.links.push(ownLink);
+    expect(progress()).toBe("99");
+  });
+
+  it("does not use an unrelated timestamp URL as a post identity", () => {
+    const root = card("1");
+    root.links = [new LinkFixture(root, "https://x.com/alice", true)];
+    setupCards([root]);
+    const adapter = new XAdapter();
+    expect(adapter.getProgressKey(adapter.getFeedItems()[0])).toBeNull();
   });
 
   it("does not group different status IDs using unverified conversation attributes", () => {

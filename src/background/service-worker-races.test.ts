@@ -84,9 +84,14 @@ describe("worker view transactions and recoverable session ownership", () => {
   it("reserves the last allowance for only one live tab", async () => {
     await open(1); await open(2);
     mocks.store[STORAGE_KEYS.dailyLimits] = { global: { maxPosts: 1 }, perSite: {} };
-    const results = await Promise.all([1, 2].map((tabId) => send<DailyViewResult>({ type: "focusdeck:reserve-view", ...view(tabId) }, tabId)));
+    const requests = [view(1), view(2)];
+    const results = await Promise.all(requests.map((request, index) => send<DailyViewResult>({ type: "focusdeck:reserve-view", ...request }, index + 1)));
     expect(results.map((result) => result.data?.allowed)).toEqual([true, false]);
-    expect((await usage()).global.postsViewed).toBe(0);
+    expect(results[1].data?.usage.global.postsViewed).toBe(0);
+
+    await send({ type: "focusdeck:release-view", ...requests[0] }, 1);
+    expect((await record(2)).data?.allowed).toBe(true);
+    expect((await record(2)).data?.usage.global.postsViewed).toBe(1);
   });
 
   it("commits keys and usage in one write and deduplicates retries after reload", async () => {
@@ -268,6 +273,27 @@ describe("worker view transactions and recoverable session ownership", () => {
     expect((await usage()).global.postsViewed).toBe(2);
   });
 
+  it("restores the reloading tab's own progress before a newer closed-tab session", async () => {
+    const first = await open(1);
+    const second = await open(2);
+    await record(1, "a");
+    await record(2, "b");
+    await record(2, "c");
+    await send({ type: "focusdeck:save-session", ownerToken: "owner-1", snapshot: { ...first, updatedAt: 10 } }, 1);
+    await send({ type: "focusdeck:save-session", ownerToken: "owner-2", snapshot: { ...second, updatedAt: 20 } }, 2);
+    mocks.tabs = [{ id: 1 }];
+    mocks.tabUpdated?.(1, { status: "loading" });
+
+    const reloaded = await send<SessionSnapshot>({ type: "focusdeck:claim-session", siteId: "x", ownerToken: "reload" }, 1);
+    expect(reloaded.data?.sessionId).toBe(first.sessionId);
+    expect(reloaded.data?.stats.viewedPostIds).toEqual(["a"]);
+
+    mocks.tabs.push({ id: 3 });
+    const recovered = await send<SessionSnapshot>({ type: "focusdeck:claim-session", siteId: "x", ownerToken: "new" }, 3);
+    expect(recovered.data?.sessionId).toBe(second.sessionId);
+    expect(recovered.data?.stats.viewedPostIds).toEqual(["b", "c"]);
+  });
+
   it("migrates numeric legacy maps as unleased snapshots", async () => {
     const legacy = { ...snapshot }; delete legacy.sessionId;
     mocks.store[STORAGE_KEYS.sessionSnapshots] = { 1: { ownerToken: "old", snapshot: legacy } };
@@ -405,6 +431,8 @@ describe("worker view transactions and recoverable session ownership", () => {
     expect((await send<DailyViewResult>({ type: "focusdeck:commit-view", ...request }, 2)).data?.allowed).toBe(true);
     expect((await send({ type: "focusdeck:commit-view", ...view() }, 1)).ok).toBe(false);
     expect((await usage()).global.postsViewed).toBe(2);
+    const replacement = await send<SessionSnapshot>({ type: "focusdeck:claim-session", siteId: "x", ownerToken: "replacement" }, 1);
+    expect(replacement.data?.sessionId).toBe("unrelated");
   });
 
   it("refuses an old document token after confirmed replacement claims ownership", async () => {
