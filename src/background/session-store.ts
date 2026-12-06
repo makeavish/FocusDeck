@@ -93,7 +93,7 @@ export async function claimSession(tabId: number, ownerToken: string, siteId: st
   const own = leases[tabId];
   const liveSessions = new Set(Object.entries(leases).filter(([id, lease]) => id !== String(tabId) && !lease.provisional)
     .map(([, lease]) => lease.sessionId));
-  let sessionId = own && !own.provisional ? own.sessionId : null;
+  let sessionId = own?.sessionId ?? null;
   if (expectedSessionId) {
     // A surviving document can reclaim only its exact session, never a live owner's session.
     if (liveSessions.has(expectedSessionId) || (own && !own.provisional &&
@@ -101,8 +101,12 @@ export async function claimSession(tabId: number, ownerToken: string, siteId: st
         sessions[expectedSessionId]?.snapshot.adapterId !== siteId) return null;
     sessionId = expectedSessionId;
   } else if (!own || own.provisional) {
-    sessionId = Object.keys(sessions).filter((id) => !liveSessions.has(id) && sessions[id].snapshot.adapterId === siteId)
-      .sort((a, b) => sessions[b].snapshot.updatedAt - sessions[a].snapshot.updatedAt)[0] ?? null;
+    const canRecover = (id: string) => !liveSessions.has(id) && sessions[id]?.snapshot.adapterId === siteId;
+    // A reload keeps this tab's session unless another live tab already adopted it.
+    if (!sessionId || !canRecover(sessionId)) {
+      sessionId = Object.keys(sessions).filter(canRecover)
+        .sort((a, b) => sessions[b].snapshot.updatedAt - sessions[a].snapshot.updatedAt)[0] ?? null;
+    }
   }
   const entry = sessionId ? sessions[sessionId] : undefined;
   if (entry) {

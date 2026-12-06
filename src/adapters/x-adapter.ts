@@ -35,7 +35,7 @@ export function normalizeXStatusPermalink(url?: string): string | undefined {
     return undefined;
   }
 
-  const match = parsed.pathname.match(/^\/((?:[^/]+)|i)\/status\/(\d+)(?:\/.*)?$/i);
+  const match = parsed.pathname.match(/^\/(i\/web|[^/]+)\/status\/(\d+)(?:\/.*)?$/i);
   if (!match) {
     return undefined;
   }
@@ -190,12 +190,12 @@ function getStatusLink(scope: ParentNode, tweetRoot?: HTMLElement, preferPrimary
 
 function collectPermalinkLinkCandidates(scope: ParentNode, tweetRoot?: HTMLElement, preferPrimary = false): HTMLAnchorElement[] {
   const links = getScopedElements<HTMLAnchorElement>(scope, "a[href]", tweetRoot);
-  const preferredLinks =
-    preferPrimary && tweetRoot
-      ? links.filter((link) => !isInsideSecondary(tweetRoot, link))
-      : links;
-  const primaryPermalinks = preferredLinks.filter((link) => normalizeXStatusPermalink(link.href));
-  return preferPrimary && primaryPermalinks.length ? primaryPermalinks : links;
+  if (!preferPrimary || !tweetRoot) return links;
+  // While a card hydrates, links to other posts can appear before its own timestamp.
+  return links.filter((link) => {
+    const embed = link.closest("[data-testid='tweetText'], [data-testid='quoteTweet'], [data-testid='card.wrapper'], div[role='link']");
+    return !embed || !tweetRoot.contains(embed);
+  });
 }
 
 function resolvePermalinkFromScope(scope: ParentNode, tweetRoot?: HTMLElement, preferPrimary = false): string | undefined {
@@ -836,12 +836,12 @@ function isExternalCandidate(url: string): boolean {
   return false;
 }
 
-function createHandleId(element: HTMLElement, _index: number): string {
+function createHandleId(element: HTMLElement): string {
   const permalink = resolvePermalinkFromScope(element, element, true);
-  const statusId = getStatusIdFromUrl(permalink);
-  const canonical = statusId ? `x-status-${statusId}` : permalink;
+  const statusId = getStatusIdFromUrl(normalizeXStatusPermalink(permalink));
 
-  if (canonical) {
+  if (statusId) {
+    const canonical = `x-status-${statusId}`;
     fallbackIdentities.delete(element);
     if (element.getAttribute(HANDLE_ATTR) !== canonical) {
       element.setAttribute(HANDLE_ATTR, canonical);
@@ -1002,7 +1002,7 @@ export class XAdapter implements Adapter {
   }
 
   getHandleId(element: HTMLElement): string {
-    return createHandleId(element, 0);
+    return createHandleId(element);
   }
 
   getProgressKey(handle: PostHandle): string | null {
@@ -1010,14 +1010,8 @@ export class XAdapter implements Adapter {
       return null;
     }
 
-    const root = handle.element;
-    const permalink = resolvePermalinkFromScope(root, root, true);
-    const statusId = getStatusIdFromUrl(permalink);
-    if (statusId) {
-      return statusId;
-    }
-
-    return handle.id;
+    // Provisional handles let the content layer gate cards before they have a post identity.
+    return /^x-status-(\d+)$/.exec(handle.id)?.[1] ?? null;
   }
 
   isAdvertisement(handle: PostHandle): boolean {
@@ -1043,20 +1037,12 @@ export class XAdapter implements Adapter {
       return isLikelyFeedPost(element);
     });
 
-    const handles: PostHandle[] = [];
-
-    nodes.forEach((element, index) => {
-      const id = createHandleId(element, index);
-
-      handles.push({ id, element });
-    });
-
-    return handles;
+    return nodes.map((element) => ({ id: createHandleId(element), element }));
   }
 
   focusItem(handle: PostHandle): void {
     handle.element.scrollIntoView({
-      behavior: "smooth",
+      behavior: "instant",
       block: "center",
       inline: "nearest"
     });
@@ -1225,7 +1211,7 @@ export class XAdapter implements Adapter {
   }
 
   triggerLazyLoad(): void {
-    window.scrollBy({ top: Math.floor(window.innerHeight * 0.8), behavior: "smooth" });
+    window.scrollBy({ top: Math.floor(window.innerHeight * 0.8), behavior: "instant" });
   }
 
   pauseMedia(): void {

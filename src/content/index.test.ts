@@ -77,7 +77,7 @@ vi.mock("@/adapters/x-adapter", () => ({ XAdapter: class {
   isFeedPage = (url: string) => new URL(url).pathname === "/home";
   isDetailPage = (url: string) => url.includes("/status/");
   getFeedItems = () => { state.scans += 1; return state.items; };
-  getProgressKey = (handle: PostHandle) => handle.id;
+  getProgressKey = (handle: PostHandle) => handle.id.startsWith("provisional-") ? null : handle.id;
   getHandleId = (element: HTMLElement) => state.items.find((item) => item.element === element)?.id ?? null;
   getPostMeta = () => null;
   focusItem = () => undefined;
@@ -187,12 +187,22 @@ function nextPost(): void {
   for (const callback of events.get("keydown") ?? []) callback({ key: "j", target: null, composedPath: () => [], preventDefault() {} });
 }
 
+function expectReadable(element: HTMLElement): void {
+  for (const attribute of ["data-focusdeck-locked", "data-focusdeck-hidden", "data-focusdeck-dimmed", "data-focusdeck-post-limit-blocked"]) {
+    expect(element.hasAttribute(attribute), attribute).toBe(false);
+  }
+  expect(Boolean(element.inert)).toBe(false);
+}
+
+function clickPrevented(element: HTMLElement): boolean {
+  const event = { target: element, preventDefault: vi.fn(), stopPropagation() {} };
+  for (const callback of events.get("click") ?? []) callback(event);
+  return event.preventDefault.mock.calls.length > 0;
+}
+
 describe("content runtime gating and route reconciliation", () => {
   beforeEach(async () => {
-    vi.resetModules();
     vi.useFakeTimers();
-    events = new Map();
-    state.items = [handle("a"), handle("b")];
     state.following = false;
     state.context = { limits: { global: { maxPosts: 100 }, perSite: {} }, usage: { dateKey: localDateKey(), global: { postsViewed: 0 }, perSite: {} } };
     state.contextRead = null;
@@ -208,6 +218,13 @@ describe("content runtime gating and route reconciliation", () => {
     state.commitRead = null;
     state.claims = [];
     state.reservations = [];
+    await openFeedTab();
+  });
+
+  async function openFeedTab(): Promise<void> {
+    vi.resetModules();
+    events = new Map();
+    state.items = [handle("a"), handle("b")];
     state.overlay = null;
     FixtureObserver.instances = [];
     location = { href: "https://x.com/home" };
@@ -223,7 +240,7 @@ describe("content runtime gating and route reconciliation", () => {
       }
     };
     vi.stubGlobal("document", {
-      ...doc, ...eventTarget, body: root, scrollingElement: root,
+      ...doc, ...eventTarget, get visibilityState() { return doc.visibilityState; }, body: root, scrollingElement: root,
       head: { append: (style: FixtureElement) => styles.push(style) },
       createElement: () => new FixtureElement(),
       getElementById: (id: string) => styles.find((style) => style.id === id),
@@ -247,7 +264,7 @@ describe("content runtime gating and route reconciliation", () => {
     vi.stubGlobal("MutationObserver", FixtureObserver);
     await import("./index");
     await settle();
-  });
+  }
 
   afterEach(() => { vi.clearAllTimers(); vi.useRealTimers(); vi.unstubAllGlobals(); });
 
@@ -317,6 +334,48 @@ describe("content runtime gating and route reconciliation", () => {
     expect(state.items[1].element.getAttribute("data-focusdeck-post-limit-blocked")).toBe("true");
   });
 
+  it("offers a new session on returning from details after the session target alone was reached", async () => {
+    await start(1);
+    expectReadable(state.items[0].element);
+    await navigate("https://x.com/alice/status/123");
+    await navigate("https://x.com/home");
+    expect(state.overlay?.prompt).toBe(true);
+    expect(state.overlay?.daily).toBe(false);
+    expect(state.items.every(({ element }) => element.hasAttribute("data-focusdeck-locked"))).toBe(true);
+    expect(state.context.usage.global.postsViewed).toBe(1);
+  });
+
+  it.each([
+    { trigger: "the last session post", dailyCap: 1 },
+    { trigger: "a later view in another tab", dailyCap: 2 }
+  ])("keeps a completed session browsable after raising the daily cap reached by $trigger", async ({ dailyCap }) => {
+    state.context.limits.global.maxPosts = dailyCap;
+    await start(1);
+    if (dailyCap === 2) {
+      state.context.usage = applyUsageDelta(state.context.usage, "x", { postsViewed: 1 });
+      state.storageListener!({ [STORAGE_KEYS.dailyUsage]: {} }, "local");
+      await settle();
+    }
+    expect(state.overlay?.daily).toBe(false);
+    state.context.limits.global.maxPosts = dailyCap + 1;
+    state.storageListener!({ [STORAGE_KEYS.dailyLimits]: {} }, "local");
+    await settle();
+    const [viewed, unseen] = state.items.map(({ element }) => element);
+    expect(state.overlay?.prompt).toBe(false);
+    expectReadable(viewed);
+    expect(unseen.inert).toBe(true);
+    nextPost();
+    await settle();
+    expect(state.reservations).toHaveLength(1);
+    expect(state.context.usage.global.postsViewed).toBe(dailyCap);
+
+    await navigate("https://x.com/alice/status/123");
+    await navigate("https://x.com/home");
+    expect(state.overlay?.prompt).toBe(true);
+    expect(state.overlay?.daily).toBe(false);
+    expect(state.items.every(({ element }) => element.hasAttribute("data-focusdeck-locked"))).toBe(true);
+  });
+
   it("removes all gating once the extension context is invalidated", async () => {
     await start();
     await vi.advanceTimersByTimeAsync(20); await settle();
@@ -336,8 +395,9 @@ describe("content runtime gating and route reconciliation", () => {
   });
 
   it("hides blocking modals and unlocks scroll when leaving a daily-blocked feed", async () => {
-    state.context.limits.global.maxPosts = 1;
-    await start();
+    state.context.usage.global.postsViewed = 100;
+    state.storageListener!({ [STORAGE_KEYS.dailyUsage]: {} }, "local");
+    await settle();
     expect(state.overlay?.daily).toBe(true);
     await navigate("https://x.com/alice");
     expect(state.overlay?.daily).toBe(false);
@@ -345,11 +405,81 @@ describe("content runtime gating and route reconciliation", () => {
     expect(doc.documentElement.style.overflow).not.toBe("hidden");
   });
 
-  it("preserves daily blocking when the session target is reached at the same time", async () => {
+  it("offers to close a fresh tab at the cap even if a resumable session has viewed the same post", async () => {
+    await start();
     state.context.limits.global.maxPosts = 1;
-    await start(1);
+    state.storageListener!({ [STORAGE_KEYS.dailyLimits]: {} }, "local");
+    await settle();
+    expectReadable(state.items[0].element);
+    expect(state.snapshot?.stats.viewedPostIds).toEqual(["a"]);
+
+    await openFeedTab();
     expect(state.overlay?.daily).toBe(true);
-    expect((state.items[1].element as HTMLElement & { inert: boolean }).inert).toBe(true);
+    expect(state.overlay?.prompt).toBe(false);
+    expect(state.items.every(({ element }) => element.hasAttribute("data-focusdeck-locked"))).toBe(true);
+    expect(state.reservations).toHaveLength(1);
+    expect(state.context.usage.global.postsViewed).toBe(1);
+  });
+
+  it.each([20, 2])("keeps already-viewed posts readable when the daily cap is reached (session target %i)", async (target) => {
+    const [first, last] = state.items.map(({ element }) => element);
+    const unseen = handle("c");
+    state.items.push(unseen);
+    await start(target);
+    state.context.limits.global.maxPosts = 2;
+    state.storageListener!({ [STORAGE_KEYS.dailyLimits]: {} }, "local");
+    await settle();
+    nextPost();
+    await settle();
+
+    expect(state.dailyModalShows).toBe(0);
+    expect(state.overlay?.prompt).toBe(false);
+    expect(doc.documentElement.style.overflow).not.toBe("hidden");
+    expectReadable(first);
+    expectReadable(last);
+    expect(clickPrevented(first)).toBe(false);
+    expect(clickPrevented(last)).toBe(false);
+    expect(unseen.element.inert).toBe(true);
+    expect(clickPrevented(unseen.element)).toBe(true);
+
+    state.items[0] = { id: "unseen", element: first };
+    mutation(first);
+    expect(first.inert).toBe(true);
+    state.items[0] = { id: "a", element: first };
+    mutation(first);
+    await vi.advanceTimersByTimeAsync(32);
+    expectReadable(first);
+    expectReadable(last);
+    nextPost();
+    await settle();
+    expect(state.reservations).toHaveLength(2);
+    expect(state.context.usage.global.postsViewed).toBe(2);
+  });
+
+  it.each([20, 1])("preserves viewed posts across details and Following at the daily cap (session target %i)", async (target) => {
+    state.context.limits.perSite.x = { maxPosts: 1 };
+    await start(target);
+    const [viewed, unseen] = state.items.map(({ element }) => element);
+    await navigate("https://x.com/alice/status/123");
+    expect(state.overlay?.daily).toBe(false);
+    await navigate("https://x.com/home");
+    await vi.advanceTimersByTimeAsync(32);
+    expectReadable(viewed);
+    expect(unseen.inert).toBe(true);
+
+    state.following = true;
+    mutation(viewed);
+    await vi.advanceTimersByTimeAsync(32);
+    expectReadable(unseen);
+    state.following = false;
+    mutation(viewed);
+    await vi.advanceTimersByTimeAsync(32);
+    expectReadable(viewed);
+    expect(unseen.inert).toBe(true);
+    expect(state.dailyModalShows).toBe(0);
+    expect(state.overlay?.prompt).toBe(false);
+    expect(state.reservations).toHaveLength(1);
+    expect(state.context.usage.global.postsViewed).toBe(1);
   });
 
   it("propagates changed limits and usage resets to active tabs", async () => {
@@ -357,12 +487,61 @@ describe("content runtime gating and route reconciliation", () => {
     state.context.limits.global.maxPosts = 1;
     state.storageListener!({ [STORAGE_KEYS.dailyLimits]: {} }, "local");
     await settle();
-    expect(state.overlay?.daily).toBe(true);
+    expect(state.overlay?.daily).toBe(false);
+    expectReadable(state.items[0].element);
+    expect(state.items[1].element.inert).toBe(true);
     state.context.usage = { dateKey: localDateKey(), global: { postsViewed: 0 }, perSite: {} };
     state.storageListener!({ [STORAGE_KEYS.dailyUsage]: {} }, "local");
     await settle();
     expect(state.overlay?.daily).toBe(false);
     expect(state.overlay?.view?.snapshot.phase).toBe("active");
+    expect(Boolean(state.items[1].element.inert)).toBe(false);
+    nextPost();
+    await settle();
+    expect(state.acknowledgments.map(({ progressKey }) => progressKey)).toEqual(["a", "b"]);
+    expectReadable(state.items[1].element);
+    expect(state.context.usage.global.postsViewed).toBe(1);
+  });
+
+  it("restores the next-post shortcut after visiting details and raising the daily cap", async () => {
+    state.context.limits.perSite.x = { maxPosts: 1 };
+    await start();
+    const sessionId = state.snapshot!.sessionId;
+    await navigate("https://x.com/alice/status/123");
+    await navigate("https://x.com/home");
+    expectReadable(state.items[0].element);
+    expect(state.items[1].element.inert).toBe(true);
+    state.context.limits.perSite.x.maxPosts = 2;
+    state.storageListener!({ [STORAGE_KEYS.dailyLimits]: {} }, "local");
+    await settle();
+    expect(state.overlay?.view?.snapshot).toMatchObject({ sessionId, phase: "active" });
+    nextPost();
+    await settle();
+    expect(state.acknowledgments.map(({ progressKey }) => progressKey)).toEqual(["a", "b"]);
+    expect(state.context.usage.global.postsViewed).toBe(2);
+  });
+
+  it("waits for the first post to be presented when its daily usage notification precedes the commit response", async () => {
+    state.context.limits.global.maxPosts = 1;
+    let finish!: (result: DailyViewResult) => void;
+    state.commitRead = () => new Promise((resolve) => { finish = resolve; });
+    const starting = start();
+    await settle();
+    state.context.usage = applyUsageDelta(state.context.usage, "x", { postsViewed: 1 });
+    state.snapshot!.stats.viewedPostIds = ["a"];
+    state.snapshot!.stats.viewedCount = 1;
+    state.snapshot!.focusedPostId = "a";
+    state.storageListener!({ [STORAGE_KEYS.dailyUsage]: {} }, "local");
+    await settle();
+    expect(state.dailyModalShows).toBe(0);
+    expect(state.items.every(({ element }) => element.hasAttribute("data-focusdeck-locked"))).toBe(true);
+    finish({ ...structuredClone(state.context), allowed: true });
+    await starting;
+    expect(state.dailyModalShows).toBe(0);
+    expectReadable(state.items[0].element);
+    expect(state.items[1].element.inert).toBe(true);
+    expect(state.acknowledgments.map(({ progressKey }) => progressKey)).toEqual(["a"]);
+    expect(state.reservations).toHaveLength(1);
   });
 
   it("cancels the shared start retry when stopped during feed loading", async () => {
@@ -375,6 +554,88 @@ describe("content runtime gating and route reconciliation", () => {
     expect(await first).toEqual({ ok: false, data: { started: false } });
     expect(await second).toEqual({ ok: false, data: { started: false } });
     expect(state.overlay?.view).toBeNull();
+  });
+
+  it("keeps a hydrating card locked until its own post can be counted", async () => {
+    const card = state.items[0].element;
+    state.items = [{ id: "provisional-1", element: card }];
+    const starting = state.messageListener!({ type: "focusdeck:start-session", payload: { postLimit: 2 } });
+    await settle();
+    state.items[0].id = "provisional-2";
+    mutation(card);
+    await vi.advanceTimersByTimeAsync(150);
+    expect(card.hasAttribute("data-focusdeck-locked")).toBe(true);
+    expect(state.context.usage.global.postsViewed).toBe(0);
+
+    state.items[0].id = "a";
+    mutation(card);
+    await vi.advanceTimersByTimeAsync(150);
+    await starting;
+    expect(card.hasAttribute("data-focusdeck-focused")).toBe(true);
+    expect(state.overlay?.view?.snapshot.stats.viewedPostIds).toEqual(["a"]);
+    expect(state.context.usage.global.postsViewed).toBe(1);
+  });
+
+  it("explains a held daily allowance and retries a locked first post without user input", async () => {
+    state.context.limits.global.maxPosts = 1;
+    state.viewRead = async () => ({ ...structuredClone(state.context), allowed: false, denialReason: "limit" });
+    await start();
+    expect(state.overlay?.status).toContain("Retrying");
+    expect(state.reservations).toHaveLength(1);
+    expect(state.items[0].element.hasAttribute("data-focusdeck-locked")).toBe(true);
+
+    for (let i = 0; i < 5; i++) {
+      mutation(state.items[0].element);
+      await vi.advanceTimersByTimeAsync(16);
+    }
+    expect(state.reservations).toHaveLength(1);
+    state.viewRead = null;
+    await vi.advanceTimersByTimeAsync(2000);
+    expect(state.reservations).toHaveLength(2);
+    expect(state.context.usage.global.postsViewed).toBe(1);
+    expect(state.overlay?.daily).toBe(false);
+    expectReadable(state.items[0].element);
+    expect(state.items[1].element.inert).toBe(true);
+  });
+
+  it("waits for the tab to become visible before counting a recycled post", async () => {
+    await start(2);
+    doc.visibilityState = "hidden";
+    const card = state.items[0].element;
+    state.items[0] = { id: "c", element: card };
+    mutation(card);
+    await vi.advanceTimersByTimeAsync(20);
+    expect(state.context.usage.global.postsViewed).toBe(1);
+    expect(card.hasAttribute("data-focusdeck-hidden")).toBe(true);
+
+    doc.visibilityState = "visible";
+    for (const callback of events.get("visibilitychange") ?? []) callback({});
+    await settle();
+    expect(state.context.usage.global.postsViewed).toBe(2);
+    expect(card.hasAttribute("data-focusdeck-post-limit-blocked")).toBe(false);
+    expect(state.items[1].element.hasAttribute("data-focusdeck-post-limit-blocked")).toBe(true);
+  });
+
+  it("recovers the same session if the tab is hidden during its first reservation", async () => {
+    let finish!: (result: DailyViewResult) => void;
+    state.viewRead = () => new Promise((resolve) => { finish = resolve; });
+    const starting = state.messageListener!({ type: "focusdeck:start-session", payload: { postLimit: 3 } });
+    await settle();
+    const sessionId = state.snapshot!.sessionId;
+    doc.visibilityState = "hidden";
+    state.viewRead = null;
+    finish({ ...structuredClone(state.context), allowed: true });
+    await starting;
+    expect(state.context.usage.global.postsViewed).toBe(0);
+    expect(state.clears).toBe(0);
+
+    doc.visibilityState = "visible";
+    for (const callback of events.get("visibilitychange") ?? []) callback({});
+    await settle();
+    expect(state.overlay?.view?.snapshot).toMatchObject({
+      sessionId, config: { postLimit: 3 }, stats: { viewedPostIds: ["a"] }
+    });
+    expect(state.context.usage.global.postsViewed).toBe(1);
   });
 
   it("immediately reconciles cards recycled to an unseen identity", async () => {
@@ -434,7 +695,9 @@ describe("content runtime gating and route reconciliation", () => {
     state.context.limits.global.maxPosts = 1;
     state.storageListener!({ [STORAGE_KEYS.dailyLimits]: {} }, "local");
     await settle();
-    expect(state.overlay?.daily).toBe(true);
+    expect(state.overlay?.daily).toBe(false);
+    expectReadable(state.items[0].element);
+    expect(state.items[1].element.inert).toBe(true);
     const nextDay = new Date();
     nextDay.setDate(nextDay.getDate() + 1);
     vi.setSystemTime(nextDay);
@@ -498,7 +761,9 @@ describe("content runtime gating and route reconciliation", () => {
     state.context.limits.global.maxPosts = 1;
     state.storageListener!({ [STORAGE_KEYS.dailyLimits]: {} }, "local");
     await settle();
-    expect(state.overlay?.daily).toBe(true);
+    expect(state.overlay?.daily).toBe(false);
+    expectReadable(state.items[0].element);
+    expect(state.items[1].element.inert).toBe(true);
     state.following = true;
     mutation(state.items[0].element);
     await vi.advanceTimersByTimeAsync(16);
@@ -561,7 +826,9 @@ describe("content runtime gating and route reconciliation", () => {
     state.contextRead = null;
     release(structuredClone(state.context));
     await settle();
-    expect(state.overlay?.daily).toBe(true);
+    expect(state.overlay?.daily).toBe(false);
+    expectReadable(state.items[0].element);
+    expect(state.items[1].element.inert).toBe(true);
     expect(state.context.usage.global.postsViewed).toBe(1);
   });
 
@@ -679,11 +946,8 @@ describe("content runtime gating and route reconciliation", () => {
     expect(state.dailyModalShows).toBe(0);
     expect(state.acknowledgments.map((view) => view.progressKey)).toEqual(["b"]);
     expect(state.context.usage.global.postsViewed).toBe(1);
-    if (postLimit > 1) {
-      expect(recovered.getAttribute("data-focusdeck-focused")).toBe("true");
-      expect(state.overlay?.view?.snapshot.focusedPostId).toBe("b");
-    } else expect((recovered as HTMLElement & { inert: boolean }).inert).toBe(false);
-    expect(state.items[0].element.hasAttribute("data-focusdeck-focused")).toBe(false);
+    expectReadable(recovered);
+    expect(state.items[0].element.inert).toBe(true);
     await state.messageListener!({ type: "focusdeck:stop-session" });
     await settle();
     expect(state.overlay?.daily).toBe(true);

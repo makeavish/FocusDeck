@@ -351,6 +351,139 @@ describe("DeckEngine startup and mutation focus behavior", () => {
     expect(activeEngine.getViewState()?.snapshot.stats.viewedCount).toBe(1);
   });
 
+  it("waits for a visible identifiable post and skips provisional cards when navigating", async () => {
+    const pending = buildHandle("placeholder", { top: 0, height: 120 });
+    const second = buildHandle("b", { top: 300, height: 120 });
+    const adapter = Object.assign(new FakeAdapter([pending]), {
+      getProgressKey: (item: PostHandle) => item.id === "placeholder" ? null : item.id
+    });
+    activeEngine = new DeckEngine(adapter, new ActionDispatcher(0), DEFAULT_DAILY_LIMITS, buildDailyUsage());
+    expect(await activeEngine.start(DEFAULT_CONFIG)).toBe(false);
+    expect(activeEngine.getPhase()).toBe("idle");
+    expect(saveOwnedSessionSnapshot).not.toHaveBeenCalled();
+
+    const first = buildHandle("a", { top: 150, height: 120 });
+    adapter.setHandles([pending, first, buildHandle("placeholder", { top: 270, height: 30 }), second]);
+    expect(await activeEngine.start(DEFAULT_CONFIG)).toBe(true);
+    expect(activeEngine.getFocusedPostId()).toBe("a");
+    expect(activeEngine.getViewState()?.feedItems).toHaveLength(4);
+    expect(await activeEngine.restoreFocus("placeholder")).toBe(false);
+    await activeEngine.next();
+    expect(activeEngine.getFocusedPostId()).toBe("b");
+    await activeEngine.previous();
+    expect(activeEngine.getFocusedPostId()).toBe("a");
+    expect(dailyStore.usage.global.postsViewed).toBe(2);
+  });
+
+  it("keeps keyboard navigation anchored when X replaces the focused element", async () => {
+    const at = (id: string, top: number) => buildHandle(id, { top, height: 120 });
+    const a = at("a", 0);
+    const b = at("b", 150);
+    const c = at("c", 300);
+    const adapter = new FakeAdapter([a, b, c]);
+    activeEngine = new DeckEngine(adapter, new ActionDispatcher(0), DEFAULT_DAILY_LIMITS, buildDailyUsage());
+    await activeEngine.start(DEFAULT_CONFIG);
+    await activeEngine.next();
+    adapter.setHandles([a, at("b", 150), c]);
+    await activeEngine.next();
+    expect(activeEngine.getFocusedPostId()).toBe("c");
+    adapter.setHandles([a, b, at("c", 300)]);
+    await activeEngine.previous();
+    expect(activeEngine.getFocusedPostId()).toBe("b");
+    expect(dailyStore.usage.global.postsViewed).toBe(3);
+  });
+
+  it("leaves the first card focused on input and nested scrolling that do not move the feed", async () => {
+    const adapter = new FakeAdapter([
+      buildHandle("a", { top: -30, height: 120 }), buildHandle("b", { top: 250, height: 120 })
+    ]);
+    mockDocument.setScrollTop(300);
+    activeEngine = new DeckEngine(adapter, new ActionDispatcher(0), DEFAULT_DAILY_LIMITS, buildDailyUsage());
+    await activeEngine.start({ ...DEFAULT_CONFIG, postLimit: 2 });
+    mockDocument.emit("keydown");
+    mockDocument.emit("wheel");
+    mockDocument.emit("touchmove");
+    mockDocument.emit("scroll");
+    mockWindow.emit("resize");
+    mockWindow.flushAnimationFrames();
+    await settleFocus();
+    expect(activeEngine.getPhase()).toBe("active");
+    expect(activeEngine.getViewState()?.snapshot.stats.viewedPostIds).toEqual(["a"]);
+    expect(dailyStore.usage.global.postsViewed).toBe(1);
+  });
+
+  it("ignores the scroll produced by centering an explicitly chosen post", async () => {
+    const adapter = new FakeAdapter([
+      buildHandle("a", { top: -10, height: 80 }),
+      buildHandle("b", { top: 100, height: 80 }),
+      buildHandle("c", { top: 240, height: 100 })
+    ]);
+    vi.spyOn(adapter, "focusItem").mockImplementation(() => {
+      // At the end of the page the browser cannot center a short target.
+      mockDocument.setScrollTop(250);
+      mockWindow.emit("scroll");
+    });
+    activeEngine = new DeckEngine(adapter, new ActionDispatcher(0), DEFAULT_DAILY_LIMITS, buildDailyUsage());
+    await activeEngine.start({ ...DEFAULT_CONFIG, postLimit: 3 });
+    await activeEngine.next();
+    mockWindow.flushAnimationFrames();
+    await settleFocus();
+    expect(activeEngine.getFocusedPostId()).toBe("b");
+    expect(activeEngine.getPhase()).toBe("active");
+    expect(dailyStore.usage.global.postsViewed).toBe(2);
+  });
+
+  it("recovers a focused card pushed outside the viewport by a resize", async () => {
+    const adapter = new FakeAdapter([
+      buildHandle("a", { top: 0, height: 120 }), buildHandle("b", { top: 400, height: 120 })
+    ]);
+    activeEngine = new DeckEngine(adapter, new ActionDispatcher(0), DEFAULT_DAILY_LIMITS, buildDailyUsage());
+    await activeEngine.start(DEFAULT_CONFIG);
+    await activeEngine.next();
+    mockWindow.innerHeight = 350;
+    mockWindow.emit("resize");
+    mockWindow.flushAnimationFrames();
+    await settleFocus();
+    expect(activeEngine.getFocusedPostId()).toBe("a");
+    expect(dailyStore.usage.global.postsViewed).toBe(2);
+  });
+
+  it("releases a viewport charge that moved out of view and counts only the latest target", async () => {
+    const a = { top: 0, height: 120 };
+    const b = { top: 250, height: 120 };
+    const c = { top: 700, height: 120 };
+    const adapter = new FakeAdapter([buildHandle("a", a), buildHandle("b", b), buildHandle("c", c)]);
+    activeEngine = new DeckEngine(adapter, new ActionDispatcher(0), DEFAULT_DAILY_LIMITS, buildDailyUsage());
+    await activeEngine.start({ ...DEFAULT_CONFIG, postLimit: 2 });
+
+    const commit = vi.mocked(commitDailyView).getMockImplementation()!;
+    let finishCommit!: () => void;
+    vi.mocked(commitDailyView).mockImplementationOnce(async (request) => {
+      const result = await commit(request);
+      await new Promise<void>((resolve) => { finishCommit = resolve; });
+      return result;
+    });
+    mockDocument.setScrollTop(200);
+    mockDocument.emit("scroll");
+    mockWindow.flushAnimationFrames();
+    await settleFocus();
+    a.top = -650;
+    b.top = -200;
+    c.top = 260;
+    mockDocument.setScrollTop(650);
+    mockDocument.emit("scroll");
+    mockWindow.flushAnimationFrames();
+    finishCommit();
+    await settleFocus();
+    await settleFocus();
+
+    expect(releaseDailyView).toHaveBeenCalledWith(expect.objectContaining({ progressKey: "b" }));
+    expect(activeEngine.getViewState()?.snapshot.stats.viewedPostIds).toEqual(["a", "c"]);
+    expect(activeEngine.getFocusedPostId()).toBe("c");
+    expect(activeEngine.getPhase()).toBe("completed");
+    expect(dailyStore.usage.global.postsViewed).toBe(2);
+  });
+
   it("recovers focus and counts progress when the focused post disappears from view", async () => {
     const firstRect: RectState = { top: 0, height: 120 };
     const secondRect: RectState = { top: 190, height: 120 };
@@ -382,6 +515,45 @@ describe("DeckEngine startup and mutation focus behavior", () => {
     await settleFocus();
     expect(activeEngine.getViewState()?.snapshot.focusedPostId).toBe("post-2");
     expect(activeEngine.getViewState()?.snapshot.stats.viewedCount).toBe(2);
+  });
+
+  it("keeps a tall post focused until its neighbor reaches the viewport center", async () => {
+    const tall = { top: -1060, height: 1650 };
+    const neighbor = { top: 592, height: 120 };
+    const adapter = new FakeAdapter([buildHandle("tall", tall), buildHandle("next", neighbor)]);
+    activeEngine = new DeckEngine(adapter, new ActionDispatcher(0), DEFAULT_DAILY_LIMITS, buildDailyUsage());
+    await activeEngine.start({ ...DEFAULT_CONFIG, postLimit: 2 });
+    mockDocument.setScrollTop(1060);
+    mockWindow.emit("scroll");
+    mockWindow.flushAnimationFrames();
+    await settleFocus();
+
+    expect(activeEngine.getPhase()).toBe("active");
+    expect(activeEngine.getFocusedPostId()).toBe("tall");
+    expect(dailyStore.usage.global.postsViewed).toBe(1);
+
+    tall.top -= 350;
+    neighbor.top -= 350;
+    mockDocument.setScrollTop(1410);
+    mockWindow.emit("scroll");
+    mockWindow.flushAnimationFrames();
+    await settleFocus();
+    expect(activeEngine.getFocusedPostId()).toBe("next");
+    expect(activeEngine.getPhase()).toBe("completed");
+  });
+
+  it("picks the nearest post midpoint when the viewport center falls in a gap", async () => {
+    const adapter = new FakeAdapter([
+      buildHandle("first", { top: -300, height: 580 }),
+      buildHandle("second", { top: 340, height: 100 })
+    ]);
+    activeEngine = new DeckEngine(adapter, new ActionDispatcher(0), DEFAULT_DAILY_LIMITS, buildDailyUsage());
+    await activeEngine.start(DEFAULT_CONFIG);
+    mockDocument.setScrollTop(300);
+    mockWindow.emit("scroll");
+    mockWindow.flushAnimationFrames();
+    await settleFocus();
+    expect(activeEngine.getFocusedPostId()).toBe("second");
   });
 
   it("still allows scroll-driven focus movement after startup", async () => {
@@ -534,8 +706,32 @@ describe("DeckEngine startup and mutation focus behavior", () => {
     activeEngine = new DeckEngine(adapter, new ActionDispatcher(0), DEFAULT_DAILY_LIMITS, buildDailyUsage());
     await activeEngine.start(DEFAULT_CONFIG);
     expect(activeEngine.getPhase()).toBe("paused");
+    expect(activeEngine.getPauseReason()).toBe("limit");
     expect(activeEngine.getFocusedPostId()).toBeNull();
     expect(activeEngine.getViewState()?.snapshot.stats.viewedCount).toBe(0);
+  });
+
+  it.each(["first", "next"] as const)("lets the reader retry the %s post when another tab releases the last daily slot", async (post) => {
+    const priorViews = post === "first" ? 0 : 1;
+    dailyStore.limits = { global: { maxPosts: priorViews + 1 }, perSite: {} };
+    const adapter = new FakeAdapter([buildHandle("a", { top: 0, height: 120 }), buildHandle("b", { top: 160, height: 120 })]);
+    const engine = new DeckEngine(adapter, new ActionDispatcher(0), dailyStore.limits, buildDailyUsage());
+    activeEngine = engine;
+    if (post === "next") await engine.start(DEFAULT_CONFIG);
+
+    const held = { allowed: false, denialReason: "limit" as const, limits: dailyStore.limits, usage: dailyStore.usage };
+    await vi.mocked(reserveDailyView).withImplementation(async () => held, async () => {
+      if (post === "first") await engine.start(DEFAULT_CONFIG);
+      else expect(await engine.next()).toBe(false);
+    });
+    expect(engine.getPhase()).toBe("active");
+    expect(engine.getViewState()?.snapshot.stats.viewedCount).toBe(priorViews);
+
+    expect(await engine.next()).toBe(true);
+    expect(engine.getFocusedPostId()).toBe(post === "first" ? "a" : "b");
+    expect(engine.getViewState()?.snapshot.stats.viewedCount).toBe(priorViews + 1);
+    expect(dailyStore.usage.global.postsViewed).toBe(priorViews + 1);
+    expect(engine.getPauseReason()).toBe("limit");
   });
 
   it("enforces changed limits and releases blocking after a reset", async () => {
