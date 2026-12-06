@@ -54,6 +54,12 @@ Click the toolbar icon to open Settings:
 
 ## What's new
 
+### 1.0.2
+
+- X posts count once as they load. Scrolling inside a post or leaving a tab in the background no longer uses extra views.
+- At the daily limit, you can finish the current post and revisit posts from that session. New feed tabs still offer to close.
+- Reloading a tab restores its own session. If another tab temporarily holds the last daily slot, FocusDeck retries automatically.
+
 ### 1.0.1
 
 - Switching from Following to For You shows the session prompt again when no session is running.
@@ -126,7 +132,7 @@ npm run release:firefox
 **Outputs:**
 
 - `dist/firefox/manifest.json` and `dist/firefox/content.js`
-- `release/focusdeck-firefox-v1.0.1.zip` with `npm run pack:firefox`
-- `release/focusdeck-source-v1.0.1.zip` with `npm run pack:source` or `npm run pack`
+- `release/focusdeck-firefox-v1.0.2.zip` with `npm run pack:firefox`
+- `release/focusdeck-source-v1.0.2.zip` with `npm run pack:source` or `npm run pack`
 
 All source is human-readable (`.ts`, `.html`, `.css`). Minified files are generated only in `dist/` during the build.
