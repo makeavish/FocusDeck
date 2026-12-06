@@ -102,7 +102,7 @@ Docs: [architecture](docs/architecture.md), [privacy policy](docs/privacy-policy
 - The counter goes up only when moving through the feed, not while reading a post or its replies.
 - Opening a post pauses the session; going back resumes it on the same post.
 - Reaching the target leaves seen posts readable and locks the rest.
-- Reaching the daily limit shows the dialog; `Close tab` closes the tab.
+- At the daily limit, the session tab lets you revisit viewed posts and blocks unseen ones. A new feed tab shows the daily-limit dialog. Choose `Close tab` to close it.
 - Both dialogs block page scrolling and work with Tab, Enter, and Space.
 - Hide distractions and the Following bypass take effect after saving.
 - Ads stay hidden on every X page, with or without a session.

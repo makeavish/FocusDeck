@@ -128,6 +128,12 @@ export class DeckEngine {
     return this.state?.snapshot.pauseReason ?? null;
   }
 
+  getPresentedProgressKeys(): string[] {
+    if (!this.state || !this.focusedHandle) return [];
+    const pending = this.state.snapshot.pendingPresentations ?? [];
+    return this.state.snapshot.stats.viewedPostIds.filter((key) => !pending.some((view) => view.progressKey === key));
+  }
+
   getFocusedPostId(): string | null {
     return this.state?.snapshot.focusedPostId ?? null;
   }
