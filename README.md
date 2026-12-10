@@ -54,6 +54,12 @@ Click the toolbar icon to open Settings:
 
 ## What's new
 
+### 1.0.3
+
+- FocusDeck works with X's redesigned website again: the feed locks, sessions start, posts count, and Save, Hide, and ad hiding work.
+- X moved Bookmarks to its History page, so FocusDeck now manages that page, including its Likes tab.
+- FocusDeck's shortcuts no longer also trigger X's own shortcuts for the same keys.
+
 ### 1.0.2
 
 - X posts count once as they load. Scrolling inside a post or leaving a tab in the background no longer uses extra views.
@@ -132,7 +138,7 @@ npm run release:firefox
 **Outputs:**
 
 - `dist/firefox/manifest.json` and `dist/firefox/content.js`
-- `release/focusdeck-firefox-v1.0.2.zip` with `npm run pack:firefox`
-- `release/focusdeck-source-v1.0.2.zip` with `npm run pack:source` or `npm run pack`
+- `release/focusdeck-firefox-v1.0.3.zip` with `npm run pack:firefox`
+- `release/focusdeck-source-v1.0.3.zip` with `npm run pack:source` or `npm run pack`
 
 All source is human-readable (`.ts`, `.html`, `.css`). Minified files are generated only in `dist/` during the build.

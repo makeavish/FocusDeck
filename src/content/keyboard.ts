@@ -9,13 +9,23 @@ export interface KeyboardHandlers {
   onOpenPost: () => void;
 }
 
-function isEditable(target: EventTarget | null): boolean {
+const SHORTCUTS: [readonly string[], Exclude<keyof KeyboardHandlers, "isActive">][] = [
+  [KEY_BINDINGS.next, "onNext"],
+  [KEY_BINDINGS.previous, "onPrevious"],
+  [KEY_BINDINGS.bookmark, "onBookmark"],
+  [KEY_BINDINGS.notInterested, "onNotInterested"],
+  [KEY_BINDINGS.openPost, "onOpenPost"]
+];
+
+// True where the page needs the key itself: a text field, or one of X's open menus or dialogs.
+function ownsKeys(target: EventTarget | null): boolean {
   if (!(target instanceof HTMLElement)) {
     return false;
   }
 
   const tagName = target.tagName.toLowerCase();
-  return target.isContentEditable || tagName === "input" || tagName === "textarea" || tagName === "select";
+  return target.isContentEditable || tagName === "input" || tagName === "textarea" || tagName === "select" ||
+    Boolean(target.closest("[role='menu'], [role='dialog']"));
 }
 
 export function installKeyboardShortcuts(handlers: KeyboardHandlers): () => void {
@@ -25,40 +35,19 @@ export function installKeyboardShortcuts(handlers: KeyboardHandlers): () => void
     }
     // Events from the overlay's shadow root are retargeted to its host, so read the real origin.
     const origin = event.composedPath()[0] ?? event.target;
-    if (isEditable(origin) || event.metaKey || event.ctrlKey || event.altKey) {
+    if (ownsKeys(origin) || event.metaKey || event.ctrlKey || event.altKey) {
       return;
     }
 
-    const key = event.key;
-
-    if (KEY_BINDINGS.next.includes(key as (typeof KEY_BINDINGS.next)[number])) {
-      event.preventDefault();
-      handlers.onNext();
+    const shortcut = SHORTCUTS.find(([keys]) => keys.includes(event.key));
+    if (!shortcut) {
       return;
     }
 
-    if (KEY_BINDINGS.previous.includes(key as (typeof KEY_BINDINGS.previous)[number])) {
-      event.preventDefault();
-      handlers.onPrevious();
-      return;
-    }
-
-    if (KEY_BINDINGS.bookmark.includes(key as (typeof KEY_BINDINGS.bookmark)[number])) {
-      event.preventDefault();
-      handlers.onBookmark();
-      return;
-    }
-
-    if (KEY_BINDINGS.notInterested.includes(key as (typeof KEY_BINDINGS.notInterested)[number])) {
-      event.preventDefault();
-      handlers.onNotInterested();
-      return;
-    }
-
-    if (KEY_BINDINGS.openPost.includes(key as (typeof KEY_BINDINGS.openPost)[number])) {
-      event.preventDefault();
-      handlers.onOpenPost();
-    }
+    event.preventDefault();
+    // X binds these keys to its own shortcuts, which would scroll the feed out from under the session.
+    event.stopPropagation();
+    handlers[shortcut[1]]();
   };
 
   window.addEventListener("keydown", onKeyDown, { capture: true });

@@ -1,9 +1,35 @@
-export const X_CARD_SELECTOR = "article[data-testid='tweet'], article[role='article']";
-export const X_FEED_MUTATION_ATTRIBUTES = ["aria-selected", "href", "datetime", "data-testid", "aria-label"];
+// X's rebuilt web client (late 2026) has no data-testid hooks. Each post is a clickable frame holding its permalink.
+export const X_FRAME_CARD_SELECTOR = "[role='link'][data-href*='/status/']";
+const X_LEGACY_CARD_SELECTOR = "article[data-testid='tweet'], article[role='article']";
+export const X_CARD_SELECTOR = `${X_FRAME_CARD_SELECTOR}, ${X_LEGACY_CARD_SELECTOR}`;
+export const X_QUOTE_SELECTOR = "[data-testid='quoteTweet'], [data-slot='embedded-tweet-frame']";
+export const X_FEED_MUTATION_ATTRIBUTES = ["aria-selected", "href", "data-href", "datetime", "data-testid", "aria-label"];
 const FEED_STRUCTURE_SELECTOR = `${X_CARD_SELECTOR}, [data-testid='cellInnerDiv'], [data-testid='placementTracking'], [data-testid='primaryColumn'], main, [role='tab']`;
 const POST_CONTENT_SELECTOR = "[data-testid='tweetText'], [data-testid='User-Name'], [data-testid='quoteTweet']";
+const AD_LABEL_PATTERN = /^(Ad|Promoted|Sponsored)$/i;
+
+function isXAdFrame(frame: HTMLElement): boolean {
+  return Array.from(frame.querySelectorAll<HTMLAnchorElement>("a[href]")).some((link) => {
+    // A quoted post is a nested frame; its links say nothing about the outer post.
+    if (link.closest(X_FRAME_CARD_SELECTOR) !== frame) {
+      return false;
+    }
+    // X adds its ad click ID to a promoted post's outbound links, in every language.
+    if (/[?&]twclid=/.test(link.getAttribute("href") ?? "")) {
+      return true;
+    }
+    // X labels a promoted post beside its menu button; the same word elsewhere is ordinary content.
+    return AD_LABEL_PATTERN.test(link.textContent?.trim() ?? "") &&
+      Array.from(link.parentElement?.children ?? []).some((sibling) => sibling.matches("button[aria-haspopup='menu']"));
+  });
+}
 
 export function isXAdUnit(root: HTMLElement): boolean {
+  if (root.matches(X_FRAME_CARD_SELECTOR)) {
+    // A quoted post is never a feed unit, so it is never hidden on its own.
+    return !root.parentElement?.closest(X_CARD_SELECTOR) && isXAdFrame(root);
+  }
+
   const outsideContent = (node: Element) => !node.closest(POST_CONTENT_SELECTOR) &&
     !node.closest("[data-testid='quoteTweet']") &&
     !node.closest(X_CARD_SELECTOR)?.parentElement?.closest(X_CARD_SELECTOR);
@@ -31,7 +57,7 @@ export function hasXFeedMutation(records: MutationRecord[]): boolean {
   });
 }
 
-// Nested quote articles aren't feed items, so map each card to the outer card getFeedItems manages.
+// Nested quote cards aren't feed items, so map each card to the outer card getFeedItems manages.
 function toFeedCard(card: HTMLElement): HTMLElement | null {
   let current = card;
   let outer = current.parentElement?.closest<HTMLElement>(X_CARD_SELECTOR) ?? null;
@@ -39,7 +65,7 @@ function toFeedCard(card: HTMLElement): HTMLElement | null {
     current = outer;
     outer = current.parentElement?.closest<HTMLElement>(X_CARD_SELECTOR) ?? null;
   }
-  return current.closest("[data-testid='quoteTweet']") ? null : current;
+  return current.closest(X_QUOTE_SELECTOR) ? null : current;
 }
 
 export function getXMutationCards(records: MutationRecord[]): Set<HTMLElement> {

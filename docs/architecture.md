@@ -1,6 +1,6 @@
 # FocusDeck Architecture (Current)
 
-Last updated: 2026-10-02
+Last updated: 2026-12-10
 
 `/Users/makeavish/FocusDeck/implementation_plan.md` is deprecated. The implementation plan now lives in this document under **Consolidated Implementation Plan**.
 
@@ -40,6 +40,16 @@ On supported routes (`x.com` / `twitter.com`):
 - After a posts-limit completion, FocusDeck enters viewed-only explore mode: viewed posts remain accessible and non-viewed posts are blocked/blurred.
 - In viewed-only explore mode, auxiliary feed-side UI remains visible while blocked posts stay non-interactive.
 - Action pill remains minimal (`Open`, `Save`, `Hide`).
+- A shortcut key FocusDeck handles is stopped before the page sees it, because X binds the same keys (`J`/`K` move X's own post focus).
+
+## X Markup
+
+The adapter recognizes two generations of X's web client.
+
+- **Rebuilt client (late 2026).** It has no `data-testid` hooks. A post is a frame, `[role='link'][data-href*='/status/']`, and the frame's `data-href` is the post's permalink and identity. A quoted post is a nested frame (`data-slot='embedded-tweet-frame'`). An ad is a frame whose own links carry X's ad click ID (`twclid`), or that has an `Ad` label link beside its menu button. Save is a toggle under `data-engagement-action='bookmark'` whose `aria-pressed` says whether the post is saved. The post menu is the frame's only menu button outside the action row.
+- **Legacy client.** A post is `article[data-testid='tweet']` inside a `cellInnerDiv` cell, with `promotedIndicator` and `placementTracking` ad markers.
+
+The rebuilt feed is a virtual list that keeps a row's last height when the row measures zero. A hidden ad frame therefore collapses to 1px instead of `display: none`, so the rows below close the gap.
 
 ## State Machine
 
@@ -95,6 +105,8 @@ Policy:
 
 - At the daily cap, a post that was charged but not yet shown when its tab closed is recovered only if it's in the first feed scan; one that loads later stays hidden.
 - If several charged posts are waiting to be shown at the cap, recovery shows only the first.
+- X's rebuilt client changes the URL before it renders the page for it. A session resuming from a post page can focus, and count, one of that page's replies before the feed is back.
+- An ad with no outbound link is recognized only by its English `Ad` label.
 
 ## Action Safety Model
 
@@ -121,7 +133,7 @@ This section replaces the standalone `implementation_plan.md`.
 - `src/content/index.ts`: runtime orchestration, route handling, feed lock/focus layer application
 - `src/core/deck-engine.ts`: session state, focus progression, counting, limit checks
 - `src/adapters/x-adapter.ts`: X-specific selectors and native action execution
-- `src/adapters/x-dom.ts`: shared X card selectors, ad detection, and feed-mutation filtering
+- `src/adapters/x-dom.ts`: shared X card selectors for both clients, ad detection, and feed-mutation filtering
 - `src/content/overlay/*`: prompt, top-dock action pill, daily limit modal
 - `src/settings/*`: options UI (theme, distraction filter, total daily limit, Following bypass)
 - `src/content/following-bypass.ts`: Following-tab detection and bypass policy helpers

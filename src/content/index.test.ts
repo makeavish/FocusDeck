@@ -184,7 +184,7 @@ async function start(postLimit = 20): Promise<void> {
 
 
 function nextPost(): void {
-  for (const callback of events.get("keydown") ?? []) callback({ key: "j", target: null, composedPath: () => [], preventDefault() {} });
+  for (const callback of events.get("keydown") ?? []) callback({ key: "j", target: null, composedPath: () => [], preventDefault() {}, stopPropagation() {} });
 }
 
 function expectReadable(element: HTMLElement): void {

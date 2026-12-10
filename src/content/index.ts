@@ -1,5 +1,7 @@
 import { XAdapter } from "@/adapters/x-adapter";
-import { getXMutationCards, hasXFeedMutation, isXAdUnit, X_CARD_SELECTOR, X_FEED_MUTATION_ATTRIBUTES } from "@/adapters/x-dom";
+import {
+  getXMutationCards, hasXFeedMutation, isXAdUnit, X_CARD_SELECTOR, X_FEED_MUTATION_ATTRIBUTES, X_FRAME_CARD_SELECTOR
+} from "@/adapters/x-dom";
 import { AdapterRegistry } from "@/core/adapter-registry";
 import { ActionDispatcher } from "@/core/action-dispatcher";
 import { isDailyLimitReached, millisecondsUntilMidnight } from "@/core/daily-counter";
@@ -349,6 +351,18 @@ function ensureFocusLayerStyle(): void {
 
     [${AD_HIDDEN_ATTR}='true'] {
       display: none !important;
+    }
+
+    /* X's virtual feed keeps a row's old height when it measures zero, leaving a blank gap; one pixel lets the row collapse. */
+    ${X_FRAME_CARD_SELECTOR}[${AD_HIDDEN_ATTR}='true'] {
+      display: block !important;
+      height: 1px !important;
+      min-height: 0 !important;
+      padding: 0 !important;
+      border: 0 !important;
+      overflow: hidden !important;
+      visibility: hidden !important;
+      pointer-events: none !important;
     }
 
     [${DISTRACTION_HIDDEN_ATTR}='true'] {
@@ -705,14 +719,13 @@ function setAdUnitsHidden(force = false): void {
     }
   });
 
-  const tweetSelectors = "article[data-testid='tweet'], article[role='article']";
-  document.querySelectorAll<HTMLElement>(tweetSelectors).forEach((article) => {
-    if (!isAdCell(article)) {
+  document.querySelectorAll<HTMLElement>(X_CARD_SELECTOR).forEach((card) => {
+    if (!isAdCell(card)) {
       return;
     }
 
     const container =
-      article.closest<HTMLElement>("[data-testid='cellInnerDiv'], [data-testid='placementTracking']") ?? article;
+      card.closest<HTMLElement>("[data-testid='cellInnerDiv'], [data-testid='placementTracking']") ?? card;
     container.setAttribute(AD_HIDDEN_ATTR, "true");
   });
 }
@@ -766,7 +779,7 @@ function hideSiblingBranchesAlongPath(node: HTMLElement, stop: HTMLElement): voi
 }
 
 function hideRightRailDistractions(): void {
-  const rails = Array.from(document.querySelectorAll<HTMLElement>("[data-testid='sidebarColumn'], aside[role='complementary']"));
+  const rails = Array.from(document.querySelectorAll<HTMLElement>("[data-testid='sidebarColumn'], aside"));
 
   for (const rail of rails) {
     const searchBranch = findRightRailSearchBranch(rail);
@@ -844,9 +857,10 @@ function setAuxiliaryUiHidden(hidden: boolean, force = false, feedItems?: PostHa
 
   const targets = [
     "[data-testid='sidebarColumn']",
-    "aside[role='complementary']",
+    "aside",
     "[aria-label='Timeline: Trending now']",
     "[data-testid='whoToFollow']",
+    "[data-who-to-follow]",
     "[aria-label='Who to follow']"
   ];
 

@@ -1,6 +1,6 @@
 {
   "name": "focusdeck",
-  "version": "1.0.2",
+  "version": "1.0.3",
   "private": true,
   "type": "module",
   "scripts": {
@@ -25,6 +25,7 @@
     "@types/chrome": "^0.0.302",
     "@types/node": "^22.13.0",
     "@types/webextension-polyfill": "^0.12.3",
+    "jsdom": "^26.1.0",
     "sharp": "^0.34.5",
     "tsx": "^4.19.2",
     "typescript": "^5.7.3",
