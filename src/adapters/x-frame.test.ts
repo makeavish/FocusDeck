@@ -116,7 +116,7 @@ describe("X post frames", () => {
 
     expect(item.id).toBe("x-status-5");
     expect(adapter.getPermalink(item)).toBe("https://x.com/alice/status/5");
-    expect(adapter.getPostMeta(item)).toMatchObject({ id: "x-status-5", permalink: "https://x.com/alice/status/5", handle: "alice", text: "See this" });
+    expect(adapter.getPostMeta(item)).toMatchObject({ id: "x-status-5", permalink: "https://x.com/alice/status/5" });
     expect(adapter.findHandleById("x-status-5")?.element).toBe(item.element);
   });
 
@@ -166,16 +166,17 @@ describe("X promoted frames", () => {
     renderFeed(
       post({ status: "5", handle: "ad", name: "Ad" }),
       post({ status: "6", text: `<a href="/hashtag/ad">Ad</a> <a href="https://t.co/abc" title="https://shop.example/?twclid=abc">shop.example</a>` }),
-      post({ status: "7", attachment: quote("70", adCard) })
+      post({ status: "7", attachment: quote("70", adCard) }),
+      post({ status: "8", attachment: `<a href="/i/communities/1">Ad</a>` })
     );
 
-    expect(["5", "6", "7"].map((status) => isXAdUnit(frame(status)))).toEqual([false, false, false]);
-    expect(ids()).toEqual(["x-status-5", "x-status-6", "x-status-7"]);
+    expect(["5", "6", "7", "8"].map((status) => isXAdUnit(frame(status)))).toEqual([false, false, false, false]);
+    expect(ids()).toEqual(["x-status-5", "x-status-6", "x-status-7", "x-status-8"]);
   });
 
   it("never hides a quoted post on its own", () => {
-    renderFeed(post({ status: "8", attachment: quote("80", adCard) }));
-    expect(isXAdUnit(frame("80"))).toBe(false);
+    renderFeed(post({ status: "9", attachment: quote("90", adCard) }));
+    expect(isXAdUnit(frame("90"))).toBe(false);
   });
 });
 

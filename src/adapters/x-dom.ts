@@ -6,8 +6,6 @@ export const X_QUOTE_SELECTOR = "[data-testid='quoteTweet'], [data-slot='embedde
 export const X_FEED_MUTATION_ATTRIBUTES = ["aria-selected", "href", "data-href", "datetime", "data-testid", "aria-label"];
 const FEED_STRUCTURE_SELECTOR = `${X_CARD_SELECTOR}, [data-testid='cellInnerDiv'], [data-testid='placementTracking'], [data-testid='primaryColumn'], main, [role='tab']`;
 const POST_CONTENT_SELECTOR = "[data-testid='tweetText'], [data-testid='User-Name'], [data-testid='quoteTweet']";
-// Post text and the author's name, where "Ad" can be ordinary content.
-const FRAME_CONTENT_SELECTOR = "div[lang], [data-anchor-to-hovered-child]";
 const AD_LABEL_PATTERN = /^(Ad|Promoted|Sponsored)$/i;
 
 function isXAdFrame(frame: HTMLElement): boolean {
@@ -20,8 +18,9 @@ function isXAdFrame(frame: HTMLElement): boolean {
     if (/[?&]twclid=/.test(link.getAttribute("href") ?? "")) {
       return true;
     }
-    return link.childElementCount === 0 && AD_LABEL_PATTERN.test(link.textContent?.trim() ?? "") &&
-      !link.closest(FRAME_CONTENT_SELECTOR);
+    // X labels a promoted post beside its menu button; the same word elsewhere is ordinary content.
+    return AD_LABEL_PATTERN.test(link.textContent?.trim() ?? "") &&
+      Array.from(link.parentElement?.children ?? []).some((sibling) => sibling.matches("button[aria-haspopup='menu']"));
   });
 }
 

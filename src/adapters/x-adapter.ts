@@ -1089,10 +1089,8 @@ export class XAdapter implements Adapter {
   getPostMeta(handle: PostHandle): PostMeta | null {
     const root = handle.element;
     if (root.matches(X_FRAME_CARD_SELECTOR)) {
-      const permalink = resolveFramePermalink(root);
-      const author = parseHandleFromPermalink(permalink);
-      const body = getScopedElements<HTMLElement>(root, "div[dir='auto'][lang]", root)[0] ?? null;
-      return { id: handle.id, text: textFrom(body), author, handle: author, permalink, media: [], siteLabel: "X/Twitter" };
+      // Only the permalink of a post's metadata is read, so the frame's text and media aren't parsed.
+      return { id: handle.id, text: "", permalink: resolveFramePermalink(root), media: [], siteLabel: "X/Twitter" };
     }
 
     const parsedMain = parseTweet(root, root);

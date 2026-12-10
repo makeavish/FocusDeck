@@ -37,6 +37,20 @@ describe("keyboard shortcut interception", () => {
     cleanup();
   });
 
+  it("leaves its keys to an open X menu or dialog", () => {
+    let listener!: (event: KeyboardEvent) => void;
+    vi.stubGlobal("HTMLElement", Control);
+    vi.stubGlobal("window", { addEventListener: (_name: string, callback: typeof listener) => { listener = callback; }, removeEventListener: vi.fn() });
+    const onNext = vi.fn();
+    const stopPropagation = vi.fn();
+    const cleanup = installKeyboardShortcuts({ onNext, onPrevious: vi.fn(), onBookmark: vi.fn(), onNotInterested: vi.fn(), onOpenPost: vi.fn() });
+    const menuItem = Object.assign(new Control(), { tagName: "DIV", closest: (selector: string) => selector.includes("[role='menu']") ? {} : null });
+    listener({ key: "ArrowDown", composedPath: () => [menuItem], preventDefault: vi.fn(), stopPropagation } as unknown as KeyboardEvent);
+    expect(onNext).not.toHaveBeenCalled();
+    expect(stopPropagation).not.toHaveBeenCalled();
+    cleanup();
+  });
+
   it("leaves keys it does not handle to the page", () => {
     let listener!: (event: KeyboardEvent) => void;
     vi.stubGlobal("HTMLElement", Control);
