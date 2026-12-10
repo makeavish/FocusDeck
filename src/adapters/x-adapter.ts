@@ -1,8 +1,10 @@
-import { hasXFeedMutation, isXAdUnit, X_CARD_SELECTOR, X_FEED_MUTATION_ATTRIBUTES } from "./x-dom";
+import {
+  hasXFeedMutation, isXAdUnit, X_CARD_SELECTOR, X_FEED_MUTATION_ATTRIBUTES, X_FRAME_CARD_SELECTOR, X_QUOTE_SELECTOR
+} from "./x-dom";
 import type { ActionResult, Adapter, MediaItem, PostHandle, PostMeta, QuotedPostMeta } from "@/types/adapter";
 
 const PRIMARY_CARD_SELECTOR = "article[data-testid='tweet']";
-const QUOTE_SELECTOR = "[data-testid='quoteTweet']";
+const QUOTE_SELECTOR = X_QUOTE_SELECTOR;
 const MEDIA_CONTAINER_SELECTOR =
   "[data-testid='tweetPhoto'], [data-testid='videoComponent'], [data-testid='videoPlayer'], [data-testid='card.wrapper'], [data-testid*='video'], a[href*='/video/']";
 const HANDLE_ATTR = "data-focusdeck-id";
@@ -206,6 +208,24 @@ function resolvePermalinkFromScope(scope: ParentNode, tweetRoot?: HTMLElement, p
   }));
 
   return resolveBestXPermalink(candidates);
+}
+
+// A post frame names its own permalink, so its identity needs no link heuristics.
+function resolveFramePermalink(card: Element): string | undefined {
+  const path = card.matches(X_FRAME_CARD_SELECTOR) ? card.getAttribute("data-href") : null;
+  if (!path) {
+    return undefined;
+  }
+
+  try {
+    return normalizeXStatusPermalink(new URL(path, document.baseURI).href);
+  } catch {
+    return undefined;
+  }
+}
+
+function resolveCardPermalink(card: HTMLElement): string | undefined {
+  return resolveFramePermalink(card) ?? resolvePermalinkFromScope(card, card, true);
 }
 
 function parseHandleFromPath(pathname: string): string | undefined {
@@ -813,6 +833,18 @@ function waitForMenuItem(timeoutMs = 1200): Promise<HTMLElement | null> {
   });
 }
 
+function findPostMenuButton(root: HTMLElement): HTMLElement | null {
+  const legacy = root.querySelector<HTMLElement>("button[data-testid='caret']");
+  if (legacy) {
+    return legacy;
+  }
+
+  // Repost and Share open menus too, but they sit in the action row; the post menu is in the header.
+  const headerMenu = getScopedElements<HTMLElement>(root, "button[aria-haspopup='menu']", root)
+    .find((button) => !button.closest("[role='group'], [data-engagement-action]"));
+  return headerMenu ?? root.querySelector<HTMLElement>("button[aria-label*='More']");
+}
+
 function isExternalCandidate(url: string): boolean {
   const parsed = parseUrl(url);
   if (!parsed) {
@@ -837,7 +869,7 @@ function isExternalCandidate(url: string): boolean {
 }
 
 function createHandleId(element: HTMLElement): string {
-  const permalink = resolvePermalinkFromScope(element, element, true);
+  const permalink = resolveCardPermalink(element);
   const statusId = getStatusIdFromUrl(normalizeXStatusPermalink(permalink));
 
   if (statusId) {
@@ -870,6 +902,10 @@ function isPromotedTweet(root: HTMLElement): boolean {
 }
 
 function isLikelyFeedPost(root: HTMLElement): boolean {
+  if (root.matches(X_FRAME_CARD_SELECTOR)) {
+    return true;
+  }
+
   const hasPrimaryStatus = Boolean(getStatusLink(root, root, true));
   const hasTweetText = Boolean(root.querySelector("div[data-testid='tweetText']"));
   const hasMedia = Boolean(root.querySelector(MEDIA_CONTAINER_SELECTOR));
@@ -881,11 +917,11 @@ function isLikelyFeedPost(root: HTMLElement): boolean {
 
 const X_AUTH_PATH_PREFIXES = ["/i/flow/login", "/i/flow/signup"];
 const X_LOGGED_IN_SELECTORS =
-  "a[data-testid='AppTabBar_Home_Link'], a[href='/home'][role='link'], [data-testid='SideNav_AccountSwitcher_Button'], [data-testid='SideNav_NewTweet_Button']";
+  "a[data-testid='AppTabBar_Home_Link'], a[href='/home'][role='link'], [data-testid='SideNav_AccountSwitcher_Button'], [data-testid='SideNav_NewTweet_Button'], nav a[href='/home'], a[href='/compose/post']";
 const X_LOGGED_OUT_SELECTORS =
   "a[href*='/i/flow/login'], a[href*='/i/flow/signup'], input[autocomplete='username'], form[action*='/sessions']";
 const X_FEED_SHELL_SELECTORS =
-  "[data-testid='primaryColumn'], main [data-testid='cellInnerDiv'], article[data-testid='tweet'], article[role='article']";
+  `[data-testid='primaryColumn'], main [data-testid='cellInnerDiv'], article[data-testid='tweet'], article[role='article'], main ${X_FRAME_CARD_SELECTOR}`;
 
 function canQueryDom(root: unknown): root is ParentNode & { querySelector: (selector: string) => Element | null } {
   return Boolean(root && typeof (root as { querySelector?: unknown }).querySelector === "function");
@@ -942,6 +978,8 @@ export function isXFeedPath(pathname: string): boolean {
   return (
     pathname === "/home" ||
     pathname.startsWith("/i/bookmarks") ||
+    // Bookmarks now live on X's History page.
+    pathname.startsWith("/i/history") ||
     pathname.startsWith("/i/lists/") ||
     pathname.startsWith("/search") ||
     pathname.startsWith("/explore")
@@ -1050,6 +1088,13 @@ export class XAdapter implements Adapter {
 
   getPostMeta(handle: PostHandle): PostMeta | null {
     const root = handle.element;
+    if (root.matches(X_FRAME_CARD_SELECTOR)) {
+      const permalink = resolveFramePermalink(root);
+      const author = parseHandleFromPermalink(permalink);
+      const body = getScopedElements<HTMLElement>(root, "div[dir='auto'][lang]", root)[0] ?? null;
+      return { id: handle.id, text: textFrom(body), author, handle: author, permalink, media: [], siteLabel: "X/Twitter" };
+    }
+
     const parsedMain = parseTweet(root, root);
     const quoted = parseQuotedMeta(root);
 
@@ -1081,13 +1126,11 @@ export class XAdapter implements Adapter {
   }
 
   getPermalink(handle: PostHandle): string | null {
-    return resolvePermalinkFromScope(handle.element, handle.element, true) ?? null;
+    return resolveCardPermalink(handle.element) ?? null;
   }
 
   async notInterested(handle: PostHandle, isCurrent: () => boolean = () => true): Promise<ActionResult> {
-    const caretButton =
-      handle.element.querySelector<HTMLElement>("button[data-testid='caret']") ??
-      handle.element.querySelector<HTMLElement>("button[aria-label*='More']");
+    const caretButton = findPostMenuButton(handle.element);
 
     if (!caretButton) {
       return { ok: false, message: "Unable to locate the post menu." };
@@ -1118,13 +1161,17 @@ export class XAdapter implements Adapter {
   bookmark(handle: PostHandle): ActionResult {
     const buttons = getScopedElements<HTMLElement>(handle.element, "button", handle.element)
       .filter((button) => !isInsideSecondary(handle.element, button));
+    // The frame's bookmark control is a toggle whose pressed state, not its label, says the post is saved.
+    const isToggle = (button: HTMLElement) => Boolean(button.closest("[data-engagement-action='bookmark']"));
     const isRemoval = (button: HTMLElement) => /^(removeBookmark|unbookmark)$/i.test(button.dataset.testid ?? "") ||
-      /remove.*bookmark|unbookmark/i.test(button.getAttribute("aria-label") ?? "");
+      /remove.*bookmark|unbookmark/i.test(button.getAttribute("aria-label") ?? "") ||
+      (isToggle(button) && button.getAttribute("aria-pressed") === "true");
     if (buttons.some(isRemoval)) {
       return { ok: true, message: "Post already bookmarked." };
     }
     const bookmarkButton =
       buttons.find((button) => button.dataset.testid === "bookmark") ??
+      buttons.find(isToggle) ??
       buttons.find((button) => !isRemoval(button) && /bookmark/i.test(button.getAttribute("aria-label") ?? ""));
 
     if (!bookmarkButton) {
