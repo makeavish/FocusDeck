@@ -1,5 +1,5 @@
 // X's rebuilt web client (late 2026) has no data-testid hooks. Each post is a clickable frame holding its permalink.
-export const X_FRAME_CARD_SELECTOR = "[role='link'][data-href*='/status/']";
+export const X_FRAME_CARD_SELECTOR = ":is([role='article'], [role='link'])[data-href*='/status/']";
 const X_LEGACY_CARD_SELECTOR = "article[data-testid='tweet'], article[role='article']";
 export const X_CARD_SELECTOR = `${X_FRAME_CARD_SELECTOR}, ${X_LEGACY_CARD_SELECTOR}`;
 export const X_QUOTE_SELECTOR = "[data-testid='quoteTweet'], [data-slot='embedded-tweet-frame']";
