@@ -7,6 +7,7 @@ import { getXMutationCards, hasXFeedMutation, isXAdUnit, X_FEED_MUTATION_ATTRIBU
 // Synthetic markup in the shape of X's rebuilt web client: no data-testid hooks, one clickable frame per post.
 interface PostOptions {
   status: string;
+  role?: "article" | "link";
   handle?: string;
   name?: string;
   text?: string;
@@ -31,10 +32,10 @@ function header(handle: string, name: string, href: string, time: string | null)
     </div>`;
 }
 
-function post({ status, handle = "alice", name = "Alice", text = "Post body", time = "2h", adLabel = false, attachment = "", bookmarked = false, menuLabel = "More" }: PostOptions): string {
+function post({ status, role = "link", handle = "alice", name = "Alice", text = "Post body", time = "2h", adLabel = false, attachment = "", bookmarked = false, menuLabel = "More" }: PostOptions): string {
   const href = `/${handle}/status/${status}`;
   return `
-    <div role="link" tabindex="0" data-href="${href}">
+    <div role="${role}" tabindex="0" data-href="${href}">
       <a aria-hidden="true" href="${href}" tabindex="-1"></a>
       <article>
         ${header(handle, name, href, time)}
@@ -91,6 +92,19 @@ beforeEach(() => {
 });
 
 describe("X post frames", () => {
+  it("counts article-role posts alongside link-role posts, skipping quoted posts and ads", () => {
+    renderFeed(
+      post({ status: "10", role: "article", attachment: quote("11", adCard) }),
+      post({ status: "12", role: "article", time: null, attachment: adCard }),
+      post({ status: "13" })
+    );
+
+    const items = adapter.getFeedItems();
+    expect(items.map(item => item.element)).toEqual([frame("10"), frame("13")]);
+    expect(items.map(item => adapter.getProgressKey(item))).toEqual(["10", "13"]);
+    expect(isXAdUnit(frame("12"))).toBe(true);
+  });
+
   it("enumerates each top-level frame in the timeline once, in page order", () => {
     renderFeed(
       post({ status: "1" }),

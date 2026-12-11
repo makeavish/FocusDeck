@@ -46,7 +46,7 @@ On supported routes (`x.com` / `twitter.com`):
 
 The adapter recognizes two generations of X's web client.
 
-- **Rebuilt client (late 2026).** It has no `data-testid` hooks. A post is a frame, `[role='link'][data-href*='/status/']`, and the frame's `data-href` is the post's permalink and identity. A quoted post is a nested frame (`data-slot='embedded-tweet-frame'`). An ad is a frame whose own links carry X's ad click ID (`twclid`), or that has an `Ad` label link beside its menu button. Save is a toggle under `data-engagement-action='bookmark'` whose `aria-pressed` says whether the post is saved. The post menu is the frame's only menu button outside the action row.
+- **Rebuilt client (late 2026).** It has no `data-testid` hooks. A post frame has a `link` or `article` role. Its `data-href` contains the post's permalink and supplies its identity. A quoted post is a nested frame (`data-slot='embedded-tweet-frame'`). An ad is a frame whose own links carry X's ad click ID (`twclid`), or that has an `Ad` label link beside its menu button. Save is a toggle under `data-engagement-action='bookmark'` whose `aria-pressed` says whether the post is saved. The post menu is the frame's only menu button outside the action row.
 - **Legacy client.** A post is `article[data-testid='tweet']` inside a `cellInnerDiv` cell, with `promotedIndicator` and `placementTracking` ad markers.
 
 The rebuilt feed is a virtual list that keeps a row's last height when the row measures zero. A hidden ad frame therefore collapses to 1px instead of `display: none`, so the rows below close the gap.

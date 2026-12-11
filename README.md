@@ -54,6 +54,10 @@ Click the toolbar icon to open Settings:
 
 ## What's new
 
+### 1.0.4
+
+- Sessions start again on X feeds that mark posts as articles, including the layout seen in Zen.
+
 ### 1.0.3
 
 - FocusDeck works with X's redesigned website again: the feed locks, sessions start, posts count, and Save, Hide, and ad hiding work.
@@ -138,7 +142,7 @@ npm run release:firefox
 **Outputs:**
 
 - `dist/firefox/manifest.json` and `dist/firefox/content.js`
-- `release/focusdeck-firefox-v1.0.3.zip` with `npm run pack:firefox`
-- `release/focusdeck-source-v1.0.3.zip` with `npm run pack:source` or `npm run pack`
+- `release/focusdeck-firefox-v1.0.4.zip` with `npm run pack:firefox`
+- `release/focusdeck-source-v1.0.4.zip` with `npm run pack:source` or `npm run pack`
 
 All source is human-readable (`.ts`, `.html`, `.css`). Minified files are generated only in `dist/` during the build.
