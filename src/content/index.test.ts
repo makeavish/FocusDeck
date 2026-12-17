@@ -311,6 +311,7 @@ describe("content runtime gating and route reconciliation", () => {
     await start();
     const timeline = state.items;
     await navigate("https://x.com/alice/status/123");
+    mutation(timeline[0].element);
     state.items = [handle("a"), handle("reply")];
     mutation(state.items[1].element);
     await navigate("https://x.com/home");

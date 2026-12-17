@@ -473,7 +473,8 @@ describe("worker view transactions and recoverable session ownership", () => {
     const request = { ...view(1, "b"), ownerToken: "adopted" };
     await send({ type: "focusdeck:reserve-view", ...request }, 2);
     expect((await send({ type: "focusdeck:claim-session", siteId: "x", ownerToken: "owner-1", sessionId: "session-1" }, 1)).data).toBeNull();
-    // More updates from the old tab must not delete the adopter's reservation.
+    // End dismisses the old tab's recovery without deleting the new owner's reservation.
+    expect((await send({ type: "focusdeck:clear-owned-session", ownerToken: "owner-1", endSessionId: "session-1" }, 1)).ok).toBe(true);
     mocks.tabUpdated?.(1, { status: "loading" });
     expect((await send<DailyViewResult>({ type: "focusdeck:commit-view", ...request }, 2)).data?.allowed).toBe(true);
     expect((await send({ type: "focusdeck:commit-view", ...view() }, 1)).ok).toBe(false);

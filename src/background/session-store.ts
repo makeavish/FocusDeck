@@ -241,9 +241,16 @@ export async function resetDailyUsage() {
 }
 
 export async function clearOwnedSession(tabId: number, ownerToken: string, endSessionId?: string): Promise<void> {
-  const { leases, lease, sessions, entry } = await ownedSession(tabId, ownerToken, endSessionId);
+  const leases = await readLeases();
+  const lease = leases[tabId];
+  // After another tab takes over, End only dismisses the old tab's recovery.
+  if (!lease || lease.provisional || lease.ownerToken !== ownerToken) return;
+  const { sessionId } = lease;
+  if (endSessionId && sessionId !== endSessionId) throw new Error("Session ownership changed.");
+  if (!sessionId) return;
+  const sessions = await readSessions();
   // Preserve an interrupted presentation unless the reader explicitly ends this recovery.
-  if (lease.sessionId && (endSessionId || !entry?.snapshot.pendingPresentations?.length)) delete sessions[lease.sessionId];
+  if (endSessionId || !sessions[sessionId]?.snapshot.pendingPresentations?.length) delete sessions[sessionId];
   await browserApi.storage.local.set({ [STORAGE_KEYS.sessionSnapshots]: sessions });
   lease.sessionId = null;
   await browserApi.storage.session.set({ [STORAGE_KEYS.sessionLeases]: leases });
