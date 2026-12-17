@@ -243,11 +243,13 @@ export async function resetDailyUsage() {
 export async function clearOwnedSession(tabId: number, ownerToken: string, endSessionId?: string): Promise<void> {
   const leases = await readLeases();
   const lease = leases[tabId];
-  // After another tab takes over, End only dismisses the old tab's recovery.
-  if (!lease || lease.provisional || lease.ownerToken !== ownerToken) return;
+  if (!lease || lease.ownerToken !== ownerToken) return;
   const { sessionId } = lease;
   if (endSessionId && sessionId !== endSessionId) throw new Error("Session ownership changed.");
   if (!sessionId) return;
+  // Chromium reports "loading" for pushState and replaceState too. The same document
+  // can still end its session unless another tab has taken it over.
+  if (lease.provisional && Object.values(leases).some(other => !other.provisional && other.sessionId === sessionId)) return;
   const sessions = await readSessions();
   // Preserve an interrupted presentation unless the reader explicitly ends this recovery.
   if (endSessionId || !sessions[sessionId]?.snapshot.pendingPresentations?.length) delete sessions[sessionId];

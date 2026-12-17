@@ -359,6 +359,7 @@ describe("worker view transactions and recoverable session ownership", () => {
     expect(claim.data?.pendingPresentations).toEqual([{ progressKey: "a", postId: "x-status-a" }]);
     const end = { type: "focusdeck:clear-owned-session", ownerToken: "recover" } as const;
     expect((await send({ ...end, endSessionId: "other" }, 2)).ok).toBe(false);
+    mocks.tabUpdated?.(2, { status: "loading", url: "https://x.com/home?ref=feed" });
     expect((await send({ ...end, endSessionId: claim.data?.sessionId }, 2)).ok).toBe(true);
     expect((await send({ type: "focusdeck:claim-session", siteId: "x", ownerToken: "reopen" }, 1)).data).toBeNull();
     expect((await usage()).global.postsViewed).toBe(1);
