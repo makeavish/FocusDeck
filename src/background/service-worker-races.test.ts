@@ -196,7 +196,7 @@ describe("worker view transactions and recoverable session ownership", () => {
   it("rechecks limit edits at commit and allows new requests after reset", async () => {
     await open(); const request = view();
     await send({ type: "focusdeck:reserve-view", ...request }, 1);
-    await send({ type: "focusdeck:set-daily-limits", payload: { global: { maxPosts: 1 }, perSite: {} } });
+    await send({ type: "focusdeck:set-global-limit", previous: 100, maxPosts: 1 });
     await storage.setDailyUsage({ dateKey: localDateKey(), global: { postsViewed: 1 }, perSite: {} });
     expect((await send<DailyViewResult>({ type: "focusdeck:commit-view", ...request }, 1)).data?.allowed).toBe(false);
     await send({ type: "focusdeck:clear-daily-usage" });
@@ -347,7 +347,7 @@ describe("worker view transactions and recoverable session ownership", () => {
     expect(reload.data).not.toHaveProperty("requiresResume");
   });
 
-  it("protects a charged post that was never shown, even after its tab closed", async () => {
+  it("keeps an unshown post until its owner explicitly ends that session, without refunding the view", async () => {
     await open();
     const request = view();
     await send({ type: "focusdeck:reserve-view", ...request }, 1);
@@ -357,6 +357,11 @@ describe("worker view transactions and recoverable session ownership", () => {
     expect((await send({ type: "focusdeck:forget-sessions", sessionIds: ["session-1"] })).ok).toBe(false);
     const claim = await send<SessionSnapshot>({ type: "focusdeck:claim-session", siteId: "x", ownerToken: "recover" }, 2);
     expect(claim.data?.pendingPresentations).toEqual([{ progressKey: "a", postId: "x-status-a" }]);
+    const end = { type: "focusdeck:clear-owned-session", ownerToken: "recover" } as const;
+    expect((await send({ ...end, endSessionId: "other" }, 2)).ok).toBe(false);
+    expect((await send({ ...end, endSessionId: claim.data?.sessionId }, 2)).ok).toBe(true);
+    expect((await send({ type: "focusdeck:claim-session", siteId: "x", ownerToken: "reopen" }, 1)).data).toBeNull();
+    expect((await usage()).global.postsViewed).toBe(1);
   });
 
   it("applies a daily edit only against the saved value and preserves per-site rules", async () => {

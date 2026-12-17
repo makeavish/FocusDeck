@@ -289,10 +289,12 @@ describe("content runtime gating and route reconciliation", () => {
     expect(FixtureObserver.instances[0].options).toMatchObject({ attributes: true, characterData: true });
   });
 
-  it("resumes details pauses after returning through Following at the same URL", async () => {
+  it("resumes after a photo closes over a live timeline and the reader returns through Following", async () => {
     await start();
-    await navigate("https://x.com/alice/status/123");
+    await navigate("https://x.com/alice/status/123/photo/1");
     expect(state.overlay?.view).toBeNull();
+    // A timestamp on the original timeline updates behind the viewer.
+    mutation(state.items[1].element);
     state.following = true;
     await navigate("https://x.com/home");
     expect(state.items[0].element.hasAttribute("data-focusdeck-hidden")).toBe(false);
@@ -987,8 +989,6 @@ describe("content runtime gating and route reconciliation", () => {
     await navigate("https://x.com/home");
     expect(state.overlay?.recovery?.kind).toBe("pending");
     expect(state.items.every(item => item.element.hasAttribute("data-focusdeck-locked"))).toBe(true);
-    state.overlay?.callbacks.onDiscard();
-    await settle();
     expect(state.clears).toBe(0);
     state.items.push(handle("lost"));
     state.overlay?.callbacks.onResume();

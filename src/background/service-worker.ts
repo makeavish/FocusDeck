@@ -139,7 +139,7 @@ browserApi.runtime.onMessage.addListener((rawMessage: unknown, sender: { tab?: {
       if (message.type === "focusdeck:save-session") {
         return { ok: true, data: await saveSession(tabId, message.ownerToken, message.snapshot) };
       } else {
-        await clearOwnedSession(tabId, message.ownerToken);
+        await clearOwnedSession(tabId, message.ownerToken, message.endSessionId);
       }
       return { ok: true };
     }).catch((error: unknown) => ({ ok: false, error: error instanceof Error ? error.message : "Failed to save session." }));
@@ -180,15 +180,6 @@ browserApi.runtime.onMessage.addListener((rawMessage: unknown, sender: { tab?: {
       return setDailyLimits({ ...limits, global: { maxPosts: message.maxPosts } });
     }).then(data => ({ ok: true, data }))
       .catch((error: Error) => ({ ok: false, error: error.message }));
-  }
-
-  if (message.type === "focusdeck:set-daily-limits") {
-    return serializeStorage(() => setDailyLimits(message.payload))
-      .then((limits) => ({ ok: true, data: limits }))
-      .catch((error: unknown) => ({
-        ok: false,
-        error: error instanceof Error ? error.message : "Failed to save daily limits."
-      }));
   }
 
   if (message.type === "focusdeck:get-daily-usage") {

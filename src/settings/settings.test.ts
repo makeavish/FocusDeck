@@ -11,6 +11,7 @@ const mocks = vi.hoisted(() => ({
 vi.mock("@/shared/browser-polyfill", () => ({
   browserApi: {
     runtime: { sendMessage: mocks.send },
+    tabs: { onRemoved: { addListener: vi.fn() } },
     storage: { onChanged: { addListener: (listener: typeof mocks.changes) => { mocks.changes = listener; } } }
   }
 }));

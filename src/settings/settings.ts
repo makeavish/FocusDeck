@@ -272,10 +272,15 @@ find("#resetDefaults").addEventListener("click", () => {
 });
 
 retry.addEventListener("click", () => void load());
+// Closing a background tab changes which sessions can be forgotten without a storage write.
+browserApi.tabs.onRemoved.addListener(() => {
+  if (details.open && !settings.disabled) void refreshSessions();
+});
 browserApi.storage.onChanged.addListener((changes, area) => {
-  if (area !== "local" || settings.disabled) return;
+  if (settings.disabled) return;
+  if (details.open && (changes[STORAGE_KEYS.sessionLeases] || changes[STORAGE_KEYS.sessionSnapshots])) void refreshSessions();
+  if (area !== "local") return;
   if (changes[STORAGE_KEYS.dailyUsage] || changes[STORAGE_KEYS.dailyLimits]) void refreshUsage().catch(failed);
-  if (details.open && changes[STORAGE_KEYS.sessionSnapshots]) void refreshSessions();
   const site = (changes[STORAGE_KEYS.siteSettings]?.newValue as Record<string, SiteSettings> | undefined)?.x;
   if (site) {
     if (!quiet.disabled) quiet.checked = site.hideDistractingElements;

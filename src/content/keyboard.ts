@@ -25,7 +25,7 @@ function ownsKeys(target: EventTarget | null): boolean {
 
   const tagName = target.tagName.toLowerCase();
   return target.isContentEditable || tagName === "input" || tagName === "textarea" || tagName === "select" ||
-    Boolean(target.closest("dialog, [role='menu'], [role='dialog'], [role='textbox'], [role='tablist']"));
+    Boolean(target.closest("dialog, [role='menu'], [role='dialog'], [role='textbox'], [role='listbox']"));
 }
 
 export function installKeyboardShortcuts(handlers: KeyboardHandlers): () => void {

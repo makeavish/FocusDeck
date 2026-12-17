@@ -98,7 +98,7 @@ Route transitions are detected with:
 
 ### Known limitations
 
-- If a charged post has yet to load, recovery waits for an explicit Retry and never substitutes another post.
+- If a counted post has yet to load, the reader can retry or end that session. Both choices preserve today’s count. Automatic cleanup keeps the post recoverable.
 - If several charged posts are waiting to be shown at the cap, recovery shows only the first.
 - An ad with no outbound link is recognized only by its English `Ad` label.
 

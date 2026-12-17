@@ -43,6 +43,8 @@ registry.register(new XAdapter());
 const adapter = registry.resolve(window.location.href);
 
 const FOCUS_STYLE_ID = "focusdeck-native-layer-style";
+// Search suggestions and Chat can stay open beside the feed. Only yield the whole column to a popup.
+const X_POPUP = ":is([aria-modal='true'], #layers [role='dialog'], #layers [role='menu'], [role='menu']:focus-within):not([hidden], [aria-hidden='true'])";
 const dispatcher = new ActionDispatcher();
 
 let overlay: OverlayController | null = null;
@@ -82,8 +84,8 @@ let startGeneration = 0;
 let startInFlight: Promise<boolean> | null = null;
 let dailyRefreshGeneration = 0;
 let midnightTimerId: number | null = null;
-// Cards currently allowed to show, keyed to the post identity they had when allowed.
-const allowedCardIds = new WeakMap<HTMLElement, string>();
+// X can update existing timeline rows before replacing them with a thread.
+const timelineCardIds = new WeakMap<HTMLElement, string>();
 
 const AD_HIDDEN_ATTR = "data-focusdeck-ad-hidden";
 const DISTRACTION_HIDDEN_ATTR = "data-focusdeck-distraction-hidden";
@@ -209,7 +211,7 @@ function offerRecovery(next: Recovery): void {
 }
 
 async function discardRecovery(): Promise<void> {
-  if (!recovery || startInFlight || recovery.snapshot.pendingPresentations?.length) return;
+  if (!recovery || startInFlight) return;
   const current = recovery;
   ensureOverlay().setWaiting(true);
   try {
@@ -218,7 +220,7 @@ async function discardRecovery(): Promise<void> {
       engine = null;
       await previous.dispose();
     }
-    await clearOwnedSessionSnapshot();
+    await clearOwnedSessionSnapshot(current.snapshot.sessionId);
     if (recovery === current) recovery = null;
     overlay?.setWaiting(false);
     await maybeShowPrompt();
@@ -241,9 +243,11 @@ function presentReader(view: DeckViewState): void {
 }
 
 function rememberThreadCards(cards: Iterable<HTMLElement>): void {
+  // A media viewer leaves the timeline mounted, including new rows arriving underneath it.
+  if (/\/(photo|video)\/\d+\/?$/.test(new URL(window.location.href).pathname)) return;
   for (const card of cards) {
     const id = adapter?.getHandleId?.(card);
-    if (id) threadCards.set(card, id);
+    if (id && timelineCardIds.get(card) !== id) threadCards.set(card, id);
   }
 }
 
@@ -402,7 +406,7 @@ function ensureFocusLayerStyle(): void {
     }
 
     /* Let X's own preferences, composer, media viewer and menus appear above the timeline. */
-    body:has([role='dialog'], [role='menu'], [role='listbox']) ~ #${OVERLAY_HOST_ID} {
+    body:has(${X_POPUP}) ~ #${OVERLAY_HOST_ID} {
       display: none !important;
     }
   `;
@@ -476,10 +480,10 @@ function applyPostLimitStateForHandle(handle: PostHandle): boolean {
   const progressKey = adapter?.getProgressKey ? adapter.getProgressKey(handle) : handle.id;
   const viewed = isHandleViewedInPostLimit(postLimitViewedProgressKeys, handle.id, progressKey);
 
+  timelineCardIds.set(handle.element, handle.id);
   if (viewed) {
     handle.element.removeAttribute("data-focusdeck-post-limit-blocked");
     (handle.element as HTMLElement & { inert?: boolean }).inert = false;
-    allowedCardIds.set(handle.element, handle.id);
 
     // Keep both key forms for viewed posts so DOM key transitions remain playable.
     postLimitViewedProgressKeys.add(handle.id);
@@ -492,7 +496,6 @@ function applyPostLimitStateForHandle(handle: PostHandle): boolean {
 
   handle.element.setAttribute("data-focusdeck-post-limit-blocked", "true");
   (handle.element as HTMLElement & { inert?: boolean }).inert = true;
-  allowedCardIds.delete(handle.element);
   return true;
 }
 
@@ -534,7 +537,7 @@ function installSessionKeyboardShortcuts(): void {
   keyboardCleanup = installKeyboardShortcuts({
     isActive: () => Boolean(engine && (engine.getPhase() === "active" || postLimitExploreMode)) &&
       isFeedRoute(window.location.href) && !isFollowingFeedBypassActive() && !overlay?.busy &&
-      !document.querySelector("[role='menu'], [role='dialog'], [role='listbox']"),
+      !document.querySelector(X_POPUP),
     onNext: () => {
       void moveNext();
     },
@@ -578,6 +581,7 @@ function setFeedLocked(locked: boolean, force = false, feedItems?: PostHandle[])
 
   for (const handle of feedItems ?? adapter.getFeedItems()) {
     if (shouldLock) {
+      if (!awaitingTimeline) timelineCardIds.set(handle.element, handle.id);
       handle.element.setAttribute("data-focusdeck-locked", "true");
       handle.element.removeAttribute("data-focusdeck-focused");
       handle.element.removeAttribute("data-focusdeck-hidden");
@@ -783,15 +787,12 @@ function setAuxiliaryUiHidden(hidden: boolean, force = false, feedItems?: PostHa
 }
 
 function isAllowedCardUnchanged(card: HTMLElement): boolean {
-  const allowedId = allowedCardIds.get(card);
-  if (!allowedId || !adapter?.getHandleId) {
+  const timelineId = timelineCardIds.get(card);
+  if (!timelineId || !adapter?.getHandleId) {
     return false;
   }
 
-  const shown = postLimitExploreMode
-    ? !card.hasAttribute("data-focusdeck-post-limit-blocked")
-    : card.hasAttribute("data-focusdeck-focused");
-  return shown && adapter.getHandleId(card) === allowedId;
+  return card.hasAttribute("data-focusdeck-focused") && adapter.getHandleId(card) === timelineId;
 }
 
 async function reconcileFocusedPost(currentEngine: DeckEngine, view: DeckViewState | null): Promise<void> {
@@ -1130,8 +1131,8 @@ function applyFocusLayer(view: ReturnType<DeckEngine["getViewState"]>): void {
   setFeedLocked(false);
   const handles = view.feedItems;
   for (const handle of handles) {
+    timelineCardIds.set(handle.element, handle.id);
     if (handle.element === view.focusedHandle?.element && handle.id === focusedId) {
-      allowedCardIds.set(handle.element, handle.id);
       if (!handle.element.hasAttribute("data-focusdeck-focused")) {
         handle.element.setAttribute("data-focusdeck-focused", "true");
       }
@@ -1145,7 +1146,6 @@ function applyFocusLayer(view: ReturnType<DeckEngine["getViewState"]>): void {
         handle.element.removeAttribute("data-focusdeck-locked");
       }
     } else {
-      allowedCardIds.delete(handle.element);
       if (!handle.element.hasAttribute("data-focusdeck-hidden")) {
         handle.element.setAttribute("data-focusdeck-hidden", "true");
       }

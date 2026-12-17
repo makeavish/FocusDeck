@@ -27,13 +27,12 @@ export type RuntimeMessage =
   | { type: "focusdeck:get-config" }
   | { type: "focusdeck:set-config"; payload: Partial<SessionConfig> }
   | { type: "focusdeck:get-daily-limits" }
-  | { type: "focusdeck:set-daily-limits"; payload: DailyLimitsConfig }
   | { type: "focusdeck:get-daily-usage" }
   | { type: "focusdeck:get-daily-context" }
   | { type: "focusdeck:reserve-view" | "focusdeck:commit-view" | "focusdeck:release-view" | "focusdeck:ack-view"; ownerToken: string; sessionId: string; requestId: string; progressKey: string; postId: string }
   | { type: "focusdeck:claim-session"; ownerToken: string; siteId: string; sessionId?: string }
   | { type: "focusdeck:save-session"; ownerToken: string; snapshot: SessionSnapshot }
-  | { type: "focusdeck:clear-owned-session"; ownerToken: string }
+  | { type: "focusdeck:clear-owned-session"; ownerToken: string; endSessionId?: string }
   | { type: "focusdeck:get-site-settings"; siteId: string }
   | { type: "focusdeck:set-site-settings"; siteId: string; payload: Partial<SiteSettings> }
   | { type: "focusdeck:restore-preferences" }

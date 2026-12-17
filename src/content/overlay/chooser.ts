@@ -174,9 +174,8 @@ export class Chooser {
         primary = "Show next post";
       } else if (kind === "pending") {
         title = "Waiting for your post";
-        description = "This post has already been counted. Trying again won’t count it twice.";
+        description = "This post already counts. Retrying or ending the session won’t change today’s count.";
         primary = "Retry";
-        secondary = "";
       } else if (kind === "retry") {
         title = "Session paused";
         description = "Couldn’t restore this session. Try again or reload this tab.";

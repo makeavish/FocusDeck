@@ -240,15 +240,12 @@ export async function resetDailyUsage() {
   return usage;
 }
 
-export async function clearOwnedSession(tabId: number, ownerToken: string): Promise<void> {
-  const leases = await readLeases();
-  if (leases[tabId]?.provisional || leases[tabId]?.ownerToken !== ownerToken) return;
-  const sessions = await readSessions();
-  const sessionId = leases[tabId].sessionId;
-  // An acknowledgement may have been interrupted after a charge. Keep that post recoverable.
-  if (sessionId && !sessions[sessionId]?.snapshot.pendingPresentations?.length) delete sessions[sessionId];
+export async function clearOwnedSession(tabId: number, ownerToken: string, endSessionId?: string): Promise<void> {
+  const { leases, lease, sessions, entry } = await ownedSession(tabId, ownerToken, endSessionId);
+  // Preserve an interrupted presentation unless the reader explicitly ends this recovery.
+  if (lease.sessionId && (endSessionId || !entry?.snapshot.pendingPresentations?.length)) delete sessions[lease.sessionId];
   await browserApi.storage.local.set({ [STORAGE_KEYS.sessionSnapshots]: sessions });
-  leases[tabId].sessionId = null;
+  lease.sessionId = null;
   await browserApi.storage.session.set({ [STORAGE_KEYS.sessionLeases]: leases });
 }
 

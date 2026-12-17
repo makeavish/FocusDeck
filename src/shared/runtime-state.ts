@@ -47,6 +47,6 @@ export function saveOwnedSessionSnapshot(snapshot: SessionSnapshot): Promise<Ses
   return request({ type: "focusdeck:save-session", ownerToken, snapshot });
 }
 
-export function clearOwnedSessionSnapshot(): Promise<void> {
-  return request({ type: "focusdeck:clear-owned-session", ownerToken });
+export function clearOwnedSessionSnapshot(endSessionId?: string): Promise<void> {
+  return request({ type: "focusdeck:clear-owned-session", ownerToken, endSessionId });
 }
