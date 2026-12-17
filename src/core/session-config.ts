@@ -1,3 +1,4 @@
+import { remainingDailyPosts } from "./daily-counter";
 import type { DailyLimitsConfig, DailyUsage, SessionConfig, SessionSnapshot } from "@/types/session";
 
 export interface ResolvedSessionStartConfig {
@@ -12,7 +13,8 @@ export function resolveSessionStartConfig(
   overrides: Partial<SessionConfig>,
   resumeSnapshot: SessionSnapshot | null | undefined,
   dailyLimits: DailyLimitsConfig,
-  dailyUsage: DailyUsage
+  dailyUsage: DailyUsage,
+  siteId = "x"
 ): ResolvedSessionStartConfig {
   const resumed = Boolean(resumeSnapshot);
   const sourceConfig = resumed && resumeSnapshot ? resumeSnapshot.config : baseConfig;
@@ -21,8 +23,7 @@ export function resolveSessionStartConfig(
     ...overrides
   };
 
-  const remainingPosts =
-    dailyLimits.global.maxPosts > 0 ? Math.max(0, dailyLimits.global.maxPosts - dailyUsage.global.postsViewed) : null;
+  const remainingPosts = remainingDailyPosts(dailyLimits, dailyUsage, siteId);
 
   let cappedByDailyLimit = false;
   if (!resumed && remainingPosts !== null && remainingPosts > 0 && nextConfig.postLimit > remainingPosts) {

@@ -14,21 +14,17 @@ See your X feed one post at a time. Choose how many posts you want, read them, a
   <img src="store/screenshots/2-blocked-posts.png" alt="One focused post with the session counter" width="45%">
 </p>
 <p align="center">
-  <img src="store/screenshots/3-daily-limit.png" alt="Daily limit reached dialog" width="45%">
+  <img src="store/screenshots/3-daily-limit.png" alt="Daily limit reached in the feed column" width="45%">
   <img src="store/screenshots/1-settings.png" alt="Settings page" width="45%">
 </p>
 
 ## How it works
 
-- **Sessions.** On the home feed, FocusDeck asks how many posts you want: 10, 20, 30, or a custom number. The feed stays hidden until you start.
-- **One post at a time.** Only the focused post is visible, in X's own post UI. Move with `J`/`K` or the arrow keys.
-- **Session target.** When you reach your number, the session ends. Posts you've seen stay readable; the rest are locked.
-- **Daily limit.** A cap across all sessions, 100 posts by default. It resets at local midnight; set it to 0 to turn it off.
-- **Automatic pauses.** Opening a post, thread, or media pauses the session, and coming back resumes it. Reading replies doesn't count.
-- **A quieter X.** Ads are always hidden. You can also hide the right sidebar (Search stays) and Explore, Follow, and Premium.
-- **Following tab.** Optionally, let Following scroll freely without counting toward your limits.
-
-Everything stays in your browser's local storage. No account, no network requests, no analytics.
+- **Choose a session.** Pick 10, 20, 30 or a custom number of posts. The choices adjust to what’s left today. The feed stays covered while you choose. You can still open Chat, Notifications or the composer.
+- **Read one post at a time.** X displays the original post. Hover over the count below it or use Tab to reveal the controls. Touch devices show the controls all the time.
+- **Take a detour.** Open a thread or media and return to the same post. Replies and repeat visits within a session don’t count. If X no longer has that post, FocusDeck asks before showing a replacement.
+- **Finish when you’re ready.** Choose **End** or reach your target. You can still step through loaded posts you’ve seen. **Close tab** is a separate action.
+- **Come back later.** Reloading restores the session in that tab. A new tab offers to resume or end an unfinished session from a closed tab.
 
 ## Keyboard shortcuts
 
@@ -37,20 +33,22 @@ Everything stays in your browser's local storage. No account, no network request
 | `J` / `↓` | Next post |
 | `K` / `↑` | Previous post |
 | `O` | Open the post in a background tab |
-| `S` | Bookmark |
-| `X` | Not interested |
+| `S` | Bookmark on X |
+| `X` | Ask before sending “Not interested” to X |
 
-Open, Save, and Hide run only when you press them. Save and Hide are limited to one per second.
+The **More actions** menu also has these post actions. FocusDeck checks the bookmark state on X and leaves existing bookmarks in place. Bookmark and feedback commands share a one-second rate limit.
 
 ## Settings
 
-Click the toolbar icon to open Settings:
+Open Settings from the toolbar icon, the chooser’s gear or **More actions**.
 
-- Daily limit, with today's count and a reset
-- Hide distractions
-- Let Following scroll freely
-- Theme: System, Light, or Dark
-- Clear an unfinished session
+- **Daily limit** starts at 100 posts across all tabs and resets at local midnight. Edit the number and choose **Apply**, or switch the limit off and confirm. **Cancel** discards a draft.
+- **Hide distractions** hides Explore, Follow, Premium and the sidebar while keeping Search. Ads are always hidden.
+- **Let Following scroll freely** exempts the Following tab from sessions and counting.
+- **Appearance** offers System, Light and Dark. These preferences save immediately.
+- **Local data** lets you reset today’s count, forget unfinished sessions from closed tabs or restore default preferences. Each action asks for confirmation. Open sessions and posts already counted but waiting to be shown are protected from **Forget**.
+
+Preferences, session IDs and counts stay in your browser. FocusDeck has no analytics or account. Bookmark and feedback actions use X’s own controls.
 
 ## What's new
 
@@ -113,16 +111,15 @@ Docs: [architecture](docs/architecture.md), [privacy policy](docs/privacy-policy
 
 ### Manual test checklist
 
-- The feed is hidden with no session, and the session prompt appears on the home feed.
-- During a session, only the focused post shows; `J`/`K` move between posts.
-- The counter goes up only when moving through the feed, not while reading a post or its replies.
-- Opening a post pauses the session; going back resumes it on the same post.
-- Reaching the target leaves seen posts readable and locks the rest.
-- At the daily limit, the session tab lets you revisit viewed posts and blocks unseen ones. A new feed tab shows the daily-limit dialog. Choose `Close tab` to close it.
-- Both dialogs block page scrolling and work with Tab, Enter, and Space.
-- Hide distractions and the Following bypass take effect after saving.
-- Ads stay hidden on every X page, with or without a session.
-- The toolbar icon opens Settings; Chrome and Firefox builds both load.
+- Check both X layouts with the unpacked Chrome and Firefox builds. Keep Chat, Notifications and the composer usable before starting and at the daily limit.
+- Clear Custom and type `3`. Check the button says **Read 3 posts**. Delay the timeline and verify the draft survives Retry.
+- Use the mouse, touch and keyboard to move between posts. Check long posts, zoom, a screen reader, reduced motion and dark mode. Only the focused post should be readable.
+- Open a thread and go back while X is still repainting. Replies must never count. Reload the tab, then try resuming from a closed tab with the last post missing.
+- Check the bookmark command on an already saved post. Cancel feedback with Escape and confirm X’s menu stays closed.
+- End early, reach the target and hit the daily cap. Review seen posts without changing the count. Repeated Next must leave the tab open.
+- Race two tabs for the last view. Reset the count and check that completed sessions stay finished. Verify midnight and limit edits update open tabs.
+- Try a daily limit draft while changing appearance and Following. Cancel it and check the saved limit. Forget closed sessions and verify an open tab is unaffected.
+- Check ad hiding, distraction controls and the toolbar shortcut to Settings.
 
 ## Firefox reviewer build instructions
 

@@ -1,6 +1,6 @@
 # FocusDeck Architecture (Current)
 
-Last updated: 2026-12-10
+Last updated December 18, 2026
 
 `/Users/makeavish/FocusDeck/implementation_plan.md` is deprecated. The implementation plan now lives in this document under **Consolidated Implementation Plan**.
 
@@ -10,7 +10,7 @@ Last updated: 2026-12-10
 flowchart LR
     User["User"] --> Toolbar["Extension Icon"]
     Toolbar --> Settings["Options Page"]
-    User --> Overlay["Session Prompt + Action Pill"]
+    User --> Overlay["Chooser + Reader"]
     Overlay --> CS["Content Script"]
     BG["MV3 Service Worker"] --> Settings
     BG --> CS
@@ -19,7 +19,7 @@ flowchart LR
     Engine --> Dispatcher["Action Dispatcher (>=1s)"]
     Engine --> Daily["Daily Counter"]
     Engine --> Snapshot["Session Snapshot"]
-    Daily -->|record-daily-view| BG
+    Daily -->|reserve / commit / acknowledge| BG
     Snapshot -->|claim / save-session| BG
     BG --> LocalStore["storage.local"]
     LocalStore -.->|storage.onChanged| CS
@@ -37,9 +37,9 @@ On supported routes (`x.com` / `twitter.com`):
 - If `hideDistractingElements` is enabled, FocusDeck hides non-essential X/Twitter chrome across supported routes while preserving the right-rail Search entry point.
 - During active/paused feed sessions, sidebar modules are hidden on feed routes (`data-focusdeck-hidden-ui`).
 - On detail/thread/media routes, session is paused (`pauseReason=details`) and detail/reply scrolling does not increment feed counters.
-- After a posts-limit completion, FocusDeck enters viewed-only explore mode: viewed posts remain accessible and non-viewed posts are blocked/blurred.
+- Reaching the target or choosing End closes the saved session. The tab still allows navigation through loaded, previously presented posts, one at a time. Unseen posts remain hidden and inert.
 - In viewed-only explore mode, auxiliary feed-side UI remains visible while blocked posts stay non-interactive.
-- Action pill remains minimal (`Open`, `Save`, `Hide`).
+- The count sits below the post. Navigation and End appear on hover, keyboard focus and touch. More actions opens post actions and Settings.
 - A shortcut key FocusDeck handles is stopped before the page sees it, because X binds the same keys (`J`/`K` move X's own post focus).
 
 ## X Markup
@@ -74,17 +74,12 @@ Route transitions are detected with:
 - `popstate` listener
 - interval fallback watcher (220ms) for route changes that bypass history hooks
 
-Policy:
+### Leaving and returning to the feed
 
-- Feed -> Detail: pause session and suspend counters.
-- Feed (`For you`) -> Feed (`Following` with bypass enabled): pause active session as `followingBypass` and remove blocking UI.
-- Feed (`Following` with bypass enabled) -> Feed (`For you`): restore the paused session or re-show the daily-limit modal, depending on prior state.
-- Detail -> Feed: resume automatically and restore last focused post when possible.
-- Feed -> Non-feed route: pause quietly and dismiss blocking modals (scroll lock is released).
-- No session on feed: keep feed locked until a new session starts.
-- Start-session and daily-limit modals are blocking and lock page scroll while visible.
-- Daily limit modal `Close tab` action sends a message to service worker to close the active tab.
-- `Open` action sends `focusdeck:open-background-tab`; service worker opens an inactive tab (same window when available).
+- Leaving a feed pauses the session, removes the controls and gives X its full page back. The optional Following exemption does this even when the URL stays the same.
+- A thread can remain mounted after X changes the URL back to Home. Remember its card elements and IDs until the timeline replaces them. Restore the previous post if available. Ask before counting a replacement.
+- The chooser and the daily limit screen cover the feed column only. They leave X’s navigation and keyboard focus alone. The shadow root sits outside the virtualized list and follows the column on scroll and resize.
+- **Close tab** asks the worker to close the sender’s tab. **Open in background** sends `focusdeck:open-background-tab` to create an inactive tab in the same window.
 
 ## Counting Rules
 
@@ -99,19 +94,18 @@ Policy:
 - Daily usage is owned by the service worker. Tabs reserve views, then atomically commit usage and session progress by session ID and progress key before exposure. Cancelled requests release reservations or undo unapplied commits; unacknowledged commits remain presentable on recovery even at the cap, and are acknowledged after showing without another charge. The recovered post remains readable while new progress stays blocked; leaving or stopping ends this presentation exception.
 - Tabs watch `storage.onChanged` for usage and limit changes, so Settings edits, usage resets, and other tabs' views apply immediately. Tabs also refresh at local midnight and on activation.
 - Durable snapshots live in `focusdeck:session-snapshots`, keyed by session ID. Tab leases and document owner tokens live in `storage.session`, so browser restarts cannot reuse numeric tab ownership. Loading provisionally suspends ownership; surviving documents reclaim only their unadopted session before progressing. Discard or document replacement revokes ownership without deleting progress. Uncommitted reservations expire after 30 seconds; current requests retry once with a fresh reservation. A tab can only save or clear its leased session.
-- A new feed tab claims a snapshot only when its original document no longer owns it, so closing a tab mid-session still resumes in the next one. After a browser restart, unleased snapshots remain recoverable. Legacy migration writes the destination and marker before removing the old key.
+- A reload restores the same tab’s post. A tab adopting a closed session asks whether to resume or end it. Settings can forget only the confirmed IDs that remain unowned and have no live reservation or outstanding presentation. After a browser restart, unleased snapshots remain recoverable. Legacy migration writes the destination and marker before removing the old key.
 
 ### Known limitations
 
-- At the daily cap, a post that was charged but not yet shown when its tab closed is recovered only if it's in the first feed scan; one that loads later stays hidden.
+- If a charged post has yet to load, recovery waits for an explicit Retry and never substitutes another post.
 - If several charged posts are waiting to be shown at the cap, recovery shows only the first.
-- X's rebuilt client changes the URL before it renders the page for it. A session resuming from a post page can focus, and count, one of that page's replies before the feed is back.
 - An ad with no outbound link is recognized only by its English `Ad` label.
 
 ## Action Safety Model
 
-- `Open`, `Save`, and `Hide` require explicit user gesture.
-- `Save` and `Hide` execute through centralized dispatcher with 1-second minimum interval.
+- Opening a post, bookmarking and giving feedback require an explicit user command. “Not interested” also asks for confirmation.
+- Bookmark and feedback commands share a dispatcher with a one-second minimum interval. The adapter verifies the post identity and checks X’s bookmark state before reporting success.
 - No background automation or bulk actions.
 - Fallback assist mode is used when native selectors drift.
 
@@ -126,7 +120,7 @@ This section replaces the standalone `implementation_plan.md`.
 - Keep only one focused post visible during active/paused feed sessions.
 - Require explicit user gestures for native actions.
 - Keep telemetry local-only.
-- Keep action pill minimal (`Open`, `Save`, `Hide`).
+- Keep only the count visible at rest when a pointer can hover.
 
 ### Source Layout
 
@@ -134,7 +128,7 @@ This section replaces the standalone `implementation_plan.md`.
 - `src/core/deck-engine.ts`: session state, focus progression, counting, limit checks
 - `src/adapters/x-adapter.ts`: X-specific selectors and native action execution
 - `src/adapters/x-dom.ts`: shared X card selectors for both clients, ad detection, and feed-mutation filtering
-- `src/content/overlay/*`: prompt, top-dock action pill, daily limit modal
+- `src/content/overlay/*`: feed chooser, reader controls, recovery and daily limit screens
 - `src/settings/*`: options UI (theme, distraction filter, total daily limit, Following bypass)
 - `src/content/following-bypass.ts`: Following-tab detection and bypass policy helpers
 - `src/background/service-worker.ts`: storage/message API, daily-usage writes, toolbar -> options routing, background-tab open/close actions

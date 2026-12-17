@@ -1,152 +1,141 @@
+// @vitest-environment jsdom
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { OverlayController } from "./overlay";
-
-type Listener = (event: Event) => void;
-let documentRoot: ModalElement;
-let activeElement: ModalElement | null;
-let documentListeners: Map<string, Listener>;
-let shadows: ModalElement[];
-
-class ModalElement {
-  children: ModalElement[] = [];
-  parentElement: ModalElement | null = null;
-  dataset: Record<string, string> = {};
-  style: Record<string, string> = {};
-  attributes = new Map<string, string>();
-  className = "";
-  id = "";
-  hidden = false;
-  inert = false;
-  disabled = false;
-  textContent = "";
-  value = "";
-  type = "";
-  private tabIndexValue: number | null = null;
-  activeElement: ModalElement | null = null;
-  shadow = false;
-  classList = { add: (...values: string[]) => { this.className += ` ${values.join(" ")}`; } };
-  listeners = new Map<string, Listener>();
-  constructor(readonly tagName: string) {}
-  get tabIndex() { return this.tabIndexValue ?? (["BUTTON", "INPUT", "SELECT", "TEXTAREA"].includes(this.tagName) ? 0 : -1); }
-  set tabIndex(value: number) { this.tabIndexValue = value; }
-  get isConnected(): boolean { return this === documentRoot || Boolean(this.parentElement?.isConnected); }
-  setAttribute(key: string, value: string) { this.attributes.set(key, value); }
-  removeAttribute(key: string) { this.attributes.delete(key); }
-  getAttribute(key: string): string | null {
-    if (key.startsWith("data-")) {
-      const name = key.slice(5).replace(/-([a-z])/g, (_, letter: string) => letter.toUpperCase());
-      return this.dataset[name] ?? null;
-    }
-    return this.attributes.get(key) ?? null;
-  }
-  append(...nodes: (ModalElement | string)[]) {
-    for (const node of nodes) {
-      if (node instanceof ModalElement) { this.children.push(node); node.parentElement = this; }
-    }
-  }
-  replaceChildren() { for (const child of this.children) child.parentElement = null; this.children = []; }
-  remove() { if (this.parentElement) this.parentElement.children = this.parentElement.children.filter((node) => node !== this); this.parentElement = null; }
-  attachShadow() { const shadow = new ModalElement("SHADOW"); shadow.shadow = true; shadow.parentElement = this; shadows.push(shadow); return shadow; }
-  contains(node: unknown): boolean { return node === this || this.children.some((child) => child.contains(node)); }
-  matches(selector: string): boolean {
-    return selector.split(",").some((raw) => {
-      const part = raw.trim();
-      if (part.startsWith(".")) return this.className.split(/\s+/).includes(part.slice(1));
-      if (part === "[hidden]") return this.hidden;
-      if (part === "[inert]") return this.inert;
-      if (part === ":disabled") return this.disabled;
-      if (part === "[tabindex]") return this.tabIndexValue !== null;
-      const attribute = part.match(/^\[([^=]+)(?:="([^"]*)")?\]$/);
-      if (attribute) return attribute[2] === undefined ? this.getAttribute(attribute[1]) !== null : this.getAttribute(attribute[1]) === attribute[2];
-      return this.tagName.toLowerCase() === part;
-    });
-  }
-  closest(selector: string): ModalElement | null { return this.matches(selector) ? this : this.parentElement?.closest(selector) ?? null; }
-  querySelectorAll<T extends ModalElement>(selector: string): T[] {
-    return this.children.flatMap((child) => [...(child.matches(selector) ? [child] : []), ...child.querySelectorAll(selector)]) as T[];
-  }
-  querySelector<T extends ModalElement>(selector: string): T | null { return this.querySelectorAll<T>(selector)[0] ?? null; }
-  addEventListener(type: string, listener: Listener) { this.listeners.set(type, listener); }
-  focus() {
-    activeElement = this;
-    for (const shadow of shadows) shadow.activeElement = shadow.contains(this) ? this : null;
-    const event = { composedPath: () => [this] } as unknown as FocusEvent;
-    documentListeners.get("focusin")?.(event);
-  }
-  click() { this.listeners.get("click")?.({} as Event); }
-}
-
-function pressTab(shiftKey = false): void {
-  const preventDefault = vi.fn();
-  documentListeners.get("keydown")?.({ key: "Tab", shiftKey, preventDefault, stopPropagation: vi.fn() } as unknown as KeyboardEvent);
-  expect(preventDefault).toHaveBeenCalled();
-}
+import { OVERLAY_HOST_ID } from "@/shared/constants";
+import type { DeckViewState } from "@/core/deck-engine";
+import { OverlayController, type OverlayCallbacks } from "./overlay";
 
 let overlay: OverlayController;
-let previous: ModalElement;
+let shadow: ShadowRoot;
+let callbacks: OverlayCallbacks;
+const find = <T extends HTMLElement = HTMLButtonElement>(selector: string) => shadow.querySelector<T>(selector)!;
+const mainButton = () => find(".question .primary");
+const custom = () => find<HTMLInputElement>(".choices input");
+
+function type(text: string) {
+  const input = custom();
+  input.value = text;
+  input.dispatchEvent(new Event("input"));
+}
+
+function view(): DeckViewState {
+  const focusedHandle = { id: "a", element: document.createElement("article") };
+  return {
+    focusedHandle, focusedMeta: null, feedCount: 1, feedItems: [focusedHandle],
+    navigation: { position: 1, canPrevious: false, canNext: true },
+    snapshot: {
+      adapterId: "x", phase: "active", startedAt: 0, updatedAt: 0, focusedPostId: "a", pauseReason: null,
+      config: { themeMode: "system", minimalMode: true, postLimit: 10 },
+      stats: { viewedCount: 1, viewedPostIds: ["a"], actions: { bookmarked: 0, openedDetails: 0, notInterested: 0 } }
+    }
+  };
+}
+
 beforeEach(() => {
-  documentListeners = new Map();
-  shadows = [];
-  documentRoot = new ModalElement("HTML");
-  previous = new ModalElement("BUTTON");
-  documentRoot.append(previous);
-  activeElement = previous;
-  vi.stubGlobal("Node", ModalElement);
-  vi.stubGlobal("HTMLElement", ModalElement);
-  vi.stubGlobal("window", { matchMedia: () => ({ matches: false }) });
-  vi.stubGlobal("document", {
-    documentElement: documentRoot,
-    get activeElement() { return activeElement; },
-    createElement: (tag: string) => new ModalElement(tag.toUpperCase()),
-    createElementNS: (_ns: string, tag: string) => new ModalElement(tag.toUpperCase()),
-    addEventListener: (type: string, listener: Listener) => documentListeners.set(type, listener),
-    removeEventListener: (type: string) => documentListeners.delete(type)
-  });
-  overlay = new OverlayController({ onStartSession: vi.fn(), onAction: vi.fn(), onOpenPost: vi.fn(), onDismissDailyLimit: vi.fn(), onOpenSettings: vi.fn(), onBlockingModalVisibilityChange: vi.fn() });
+  vi.stubGlobal("ResizeObserver", class { observe() {} disconnect() {} });
+  callbacks = {
+    onStartSession: vi.fn(), onPrevious: vi.fn(), onNext: vi.fn(), onAction: vi.fn(),
+    onOpenPost: vi.fn(), onOpenSettings: vi.fn(), onEnd: vi.fn(), onCloseTab: vi.fn(),
+    onResume: vi.fn(), onDiscard: vi.fn(), isBookmarked: vi.fn(() => false)
+  };
+  overlay = new OverlayController(callbacks);
   overlay.mount();
+  overlay.setPromptPostLimitCap(100);
+  overlay.setPromptVisible(true);
+  shadow = document.getElementById(OVERLAY_HOST_ID)!.shadowRoot!;
 });
-afterEach(() => { overlay.unmount(); vi.unstubAllGlobals(); });
+afterEach(() => {
+  overlay.unmount();
+  document.body.replaceChildren();
+  vi.unstubAllGlobals();
+});
 
-describe("blocking modal keyboard focus", () => {
-  it("contains Tab in the prompt, preserves focus on render, and restores it on close", () => {
-    overlay.setPromptVisible(true);
-    expect(activeElement?.dataset.fdFocusKey).toBe("start");
-    pressTab();
-    expect(activeElement?.dataset.fdFocusKey).toBe("choice-10");
-    pressTab(true);
-    expect(activeElement?.dataset.fdFocusKey).toBe("start");
-    overlay.setStatus("Waiting");
-    expect(activeElement?.dataset.fdFocusKey).toBe("start");
-    overlay.setPromptVisible(false);
-    expect(activeElement).toBe(previous);
-  });
-
-  it("includes the custom input in the trap and restores it across renders", () => {
-    overlay.setPromptVisible(true);
-    shadows[0].querySelector<ModalElement>('[data-fd-focus-key="choice-custom"]')!.click();
-    expect(activeElement?.dataset.fdFocusKey).toBe("custom-input");
-    overlay.setPromptPostLimitCap(5);
-    expect(activeElement?.dataset.fdFocusKey).toBe("custom-input");
-    pressTab();
-    expect(activeElement?.dataset.fdFocusKey).toBe("start");
-  });
-
-  it("moves focus into the daily modal when it replaces the prompt", () => {
-    overlay.setPromptVisible(true);
+describe("choosing a session", () => {
+  it("does not move focus away from Chat, even at the daily limit", () => {
+    const chat = document.createElement("button");
+    document.body.append(chat);
+    chat.focus();
+    expect(document.activeElement).toBe(chat);
+    expect(mainButton().textContent).toBe("Read 10 posts");
+    overlay.setDailyLimitContext({ postsToday: 100 });
     overlay.setDailyLimitReached(true);
-    pressTab();
-    expect(activeElement?.dataset.fdFocusKey).toBe("daily-close");
-    pressTab(true);
-    expect(activeElement?.dataset.fdFocusKey).toBe("daily-settings");
-    expect(shadows[0].querySelector(".fd-session-gate")).toBeNull();
-    overlay.setPromptVisible(false);
-    overlay.setDailyLimitReached(false);
-    expect(activeElement).toBe(previous);
+    expect(mainButton().textContent).toBe("Close tab");
+    expect(document.activeElement).toBe(chat);
+    expect(shadow.querySelector("[aria-modal=true]")).toBeNull();
+    mainButton().click();
+    expect(callbacks.onCloseTab).toHaveBeenCalledOnce();
   });
 
-  it("redirects attempted background focus while a modal is open", () => {
-    overlay.setPromptVisible(true);
-    previous.focus();
-    expect(activeElement?.dataset.fdFocusKey).toBe("start");
+  it("retains an empty custom draft and reads 3 after typing 3", () => {
+    find(".custom").click();
+    type("");
+    expect(custom().value).toBe("");
+    expect(mainButton().disabled).toBe(true);
+    expect(find("#count-note").textContent).toBe("Enter a number of posts.");
+    type("3");
+    expect(mainButton().textContent).toBe("Read 3 posts");
+    custom().dispatchEvent(new KeyboardEvent("keydown", { key: "Enter" }));
+    expect(callbacks.onStartSession).toHaveBeenCalledWith({ postLimit: 3 });
+  });
+
+  it.each(["0", "-1", "1.2", "1e2", " ", "101", "9007199254740992"])("does not submit an invalid count of %s", draft => {
+    find(".custom").click();
+    type(draft);
+    expect(custom().value).toBe(draft);
+    mainButton().click();
+    expect(callbacks.onStartSession).not.toHaveBeenCalled();
+    expect(custom().getAttribute("aria-invalid")).toBe("true");
+  });
+
+  it("keeps the focused draft while another tab uses the allowance and offers the last post directly", () => {
+    find(".custom").click();
+    type("7");
+    overlay.setPromptPostLimitCap(3);
+    expect(shadow.activeElement).toBe(custom());
+    expect(custom().value).toBe("7");
+    expect(mainButton().disabled).toBe(true);
+    expect([...shadow.querySelectorAll(".choices button:not(.custom)")].map(p => p.textContent)).toEqual(["1", "2", "3"]);
+    overlay.setPromptPostLimitCap(1);
+    expect(find(".choices").hidden).toBe(true);
+    expect(mainButton().textContent).toBe("Read 1 post");
+  });
+
+  it("retains the draft through a loading error and only retries by request", () => {
+    find(".custom").click();
+    type("17");
+    overlay.setWaiting(true);
+    expect(mainButton().disabled).toBe(true);
+    overlay.setWaiting(false, "X hasn’t loaded any posts.");
+    expect(mainButton().textContent).toBe("Retry");
+    mainButton().click();
+    expect(callbacks.onStartSession).toHaveBeenCalledWith({ postLimit: 17 });
+  });
+});
+
+describe("reading", () => {
+  it("leaves next in place when finished and keeps close separate", () => {
+    const current = view();
+    overlay.setView(current);
+    const next = find('[aria-label="Next post"]');
+    next.click();
+    expect(callbacks.onNext).toHaveBeenCalledOnce();
+    current.navigation.canNext = false;
+    overlay.setView(current, "early");
+    expect(next).toBe(find('[aria-label="Next post"]'));
+    expect(next.disabled).toBe(true);
+    next.click();
+    expect(callbacks.onCloseTab).not.toHaveBeenCalled();
+    expect(find(".result").textContent).toContain("Session ended");
+    find(".result button").click();
+    expect(callbacks.onCloseTab).toHaveBeenCalledOnce();
+  });
+
+  it("dismisses post options with Escape and restores focus", () => {
+    overlay.setView(view());
+    const more = find('[aria-label="More actions"]');
+    more.click();
+    expect(shadow.activeElement).toBe(find(".menu button"));
+    find(".menu").dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true }));
+    expect(find(".menu").hidden).toBe(true);
+    expect(shadow.activeElement).toBe(more);
   });
 });

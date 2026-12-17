@@ -7,6 +7,9 @@ export type SiteSettings = {
   bypassFollowingFeed: boolean;
 };
 
+// This flag is only a response hint. It never belongs in the stored snapshot.
+export type SessionClaim = SessionSnapshot & { requiresResume?: boolean };
+
 export interface DailyContext {
   limits: DailyLimitsConfig;
   usage: DailyUsage;
@@ -33,8 +36,11 @@ export type RuntimeMessage =
   | { type: "focusdeck:clear-owned-session"; ownerToken: string }
   | { type: "focusdeck:get-site-settings"; siteId: string }
   | { type: "focusdeck:set-site-settings"; siteId: string; payload: Partial<SiteSettings> }
-  | { type: "focusdeck:clear-session-snapshot" }
-  | { type: "focusdeck:clear-daily-usage" }
+  | { type: "focusdeck:restore-preferences" }
+  | { type: "focusdeck:get-closed-sessions" }
+  | { type: "focusdeck:forget-sessions"; sessionIds: string[] }
+  | { type: "focusdeck:set-global-limit"; maxPosts: number; previous: number }
+  | { type: "focusdeck:clear-daily-usage"; expected?: { dateKey: string; postsViewed: number } }
   | { type: "focusdeck:open-settings" }
   | { type: "focusdeck:close-tab" }
   | { type: "focusdeck:open-background-tab"; url: string };

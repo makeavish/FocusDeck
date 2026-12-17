@@ -37,6 +37,11 @@ vi.mock("@/shared/runtime-state", () => ({
       if (dailyStore.snapshot) {
         dailyStore.snapshot.stats.viewedPostIds = dailyStore.snapshot.stats.viewedPostIds.filter((key) => key !== view.progressKey);
         dailyStore.snapshot.stats.viewedCount = dailyStore.snapshot.stats.viewedPostIds.length;
+        // Mirror the worker's rollback of the focused handle when a commit is cancelled.
+        const snapshot = dailyStore.snapshot;
+        if (snapshot.focusedPostId === view.progressKey) {
+          snapshot.focusedPostId = snapshot.stats.viewedPostIds.at(-1) ?? null;
+        }
       }
     }
     return { allowed: true, usage: dailyStore.usage, limits: dailyStore.limits };
@@ -857,7 +862,7 @@ describe("DeckEngine startup and mutation focus behavior", () => {
       return result;
     });
     activeEngine = new DeckEngine(adapter, new ActionDispatcher(0), DEFAULT_DAILY_LIMITS, dailyStore.usage);
-    const starting = activeEngine.start(DEFAULT_CONFIG, snapshot);
+    const starting = activeEngine.start(DEFAULT_CONFIG, snapshot, true);
     await settleFocus();
     const cancelled = activeEngine.dispose();
     release();

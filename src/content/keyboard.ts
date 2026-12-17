@@ -25,7 +25,7 @@ function ownsKeys(target: EventTarget | null): boolean {
 
   const tagName = target.tagName.toLowerCase();
   return target.isContentEditable || tagName === "input" || tagName === "textarea" || tagName === "select" ||
-    Boolean(target.closest("[role='menu'], [role='dialog']"));
+    Boolean(target.closest("dialog, [role='menu'], [role='dialog'], [role='textbox'], [role='tablist']"));
 }
 
 export function installKeyboardShortcuts(handlers: KeyboardHandlers): () => void {
@@ -47,7 +47,7 @@ export function installKeyboardShortcuts(handlers: KeyboardHandlers): () => void
     event.preventDefault();
     // X binds these keys to its own shortcuts, which would scroll the feed out from under the session.
     event.stopPropagation();
-    handlers[shortcut[1]]();
+    if (!event.repeat && !event.isComposing) handlers[shortcut[1]]();
   };
 
   window.addEventListener("keydown", onKeyDown, { capture: true });

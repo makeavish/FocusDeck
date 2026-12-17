@@ -250,23 +250,24 @@ describe("X card enumeration, progress and action safety", () => {
     expect(new XAdapter().getProgressKey(asHandle(reply))).toBe("2");
   });
 
-  it.each(["Remove Bookmark", "Remove bookmark", "Unbookmark"])("makes Save idempotent for %s", (label) => {
+  it.each(["Remove Bookmark", "Remove bookmark", "Unbookmark"])("makes Save idempotent for %s", async (label) => {
     const root = card("1");
     const button = new ButtonFixture(root, "");
     button.setAttribute("aria-label", label);
     root.buttons = [button];
-    expect(new XAdapter().bookmark(asHandle(root))).toEqual({ ok: true, message: "Post already bookmarked." });
+    expect(await new XAdapter().bookmark(asHandle(root))).toEqual({ ok: true, message: "Already bookmarked on X." });
     expect(button.click).not.toHaveBeenCalled();
   });
 
-  it("clicks a primary Save control without clicking a quoted card's control", () => {
+  it("clicks a primary Save control without clicking a quoted card's control", async () => {
     const root = card("1");
     const save = new ButtonFixture(root, "");
     save.dataset.testid = "bookmark";
     const quoteSave = new ButtonFixture(root, "", false, true);
     quoteSave.dataset.testid = "bookmark";
     root.buttons = [quoteSave, save];
-    expect(new XAdapter().bookmark(asHandle(root)).ok).toBe(true);
+    save.click.mockImplementation(() => { save.dataset.testid = "removeBookmark"; });
+    expect((await new XAdapter().bookmark(asHandle(root))).ok).toBe(true);
     expect(save.click).toHaveBeenCalledTimes(1);
     expect(quoteSave.click).not.toHaveBeenCalled();
   });

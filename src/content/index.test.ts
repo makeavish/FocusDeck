@@ -1,6 +1,8 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { applyUsageDelta, isDailyLimitReached, localDateKey, normalizeUsageForDate } from "@/core/daily-counter";
 import { STORAGE_KEYS } from "@/shared/constants";
+import type { OverlayCallbacks } from "@/content/overlay/overlay";
+import type { Recovery } from "@/content/overlay/chooser";
 import type { DeckViewState } from "@/core/deck-engine";
 import type { SessionSnapshot } from "@/types/session";
 import type { PostHandle } from "@/types/adapter";
@@ -9,7 +11,7 @@ import type { DailyContext, DailyViewResult, RuntimeMessage } from "@/types/mess
 const state = vi.hoisted(() => ({
   items: [] as PostHandle[], following: false,
   context: { limits: { global: { maxPosts: 100 }, perSite: {} }, usage: { dateKey: "", global: { postsViewed: 0 }, perSite: {} } } as DailyContext,
-  overlay: null as { prompt: boolean; daily: boolean; view: DeckViewState | null; status: string | null } | null,
+  overlay: null as { callbacks: OverlayCallbacks; recovery: Recovery | null; prompt: boolean; daily: boolean; view: DeckViewState | null; status: string | null } | null,
   storageListener: null as ((changes: Record<string, unknown>, area: string) => void) | null,
   messageListener: null as ((message: RuntimeMessage) => Promise<unknown>) | null,
   contextRead: null as (() => Promise<DailyContext>) | null,
@@ -93,14 +95,23 @@ vi.mock("@/content/overlay/overlay", () => ({ OverlayController: class {
   daily = false;
   status: string | null = null;
   view: DeckViewState | null = null;
-  constructor(private callbacks: { onBlockingModalVisibilityChange: (visible: boolean) => void }) { state.overlay = this; }
+  recovery: Recovery | null = null;
+  constructor(public callbacks: OverlayCallbacks) { state.overlay = this; }
   mount() {}
-  unmount() { state.unmounted += 1; this.callbacks.onBlockingModalVisibilityChange(false); }
-  setView(view: DeckViewState | null) { this.view = view; }
-  setPromptVisible(visible: boolean) { this.prompt = visible; this.syncBlocking(); }
-  setDailyLimitReached(visible: boolean) { if (visible) state.dailyModalShows += 1; this.daily = visible; this.syncBlocking(); }
+  unmount() { state.unmounted += 1; }
+  scheduleLayout() {}
+  setWaiting() {}
+  setRecovery(recovery: Recovery) { this.recovery = recovery; this.prompt = true; }
+  setView(view: DeckViewState | null) {
+    if (view) { this.recovery = null; this.prompt = this.daily = false; }
+    this.view = view;
+  }
+  setPromptVisible(visible: boolean) { this.prompt = visible; this.recovery = null; }
+  setDailyLimitReached(visible: boolean) {
+    if (visible) { state.dailyModalShows += 1; this.prompt = false; }
+    this.daily = visible;
+  }
   isPromptOrDailyLimitVisible() { return this.prompt || this.daily; }
-  syncBlocking() { this.callbacks.onBlockingModalVisibilityChange(this.prompt || this.daily); }
   setThemeMode() {}
   setStatus(message: string | null) { this.status = message; }
   setPromptPostLimitCap() {}
@@ -281,7 +292,7 @@ describe("content runtime gating and route reconciliation", () => {
   it("resumes details pauses after returning through Following at the same URL", async () => {
     await start();
     await navigate("https://x.com/alice/status/123");
-    expect(state.overlay?.view?.snapshot.phase).toBe("paused");
+    expect(state.overlay?.view).toBeNull();
     state.following = true;
     await navigate("https://x.com/home");
     expect(state.items[0].element.hasAttribute("data-focusdeck-hidden")).toBe(false);
@@ -292,6 +303,28 @@ describe("content runtime gating and route reconciliation", () => {
     expect(state.overlay?.view?.snapshot.phase).toBe("active");
     expect(state.items[1].element.getAttribute("data-focusdeck-hidden")).toBe("true");
     expect(state.context.usage.global.postsViewed).toBe(1);
+  });
+
+  it("never counts a reply while X still shows the thread at the Home URL", async () => {
+    await start();
+    const timeline = state.items;
+    await navigate("https://x.com/alice/status/123");
+    state.items = [handle("a"), handle("reply")];
+    mutation(state.items[1].element);
+    await navigate("https://x.com/home");
+    await vi.advanceTimersByTimeAsync(400);
+    nextPost();
+    await settle();
+    expect(state.overlay?.view).toBeNull();
+    expect(state.items[1].element.hasAttribute("data-focusdeck-locked")).toBe(true);
+    expect(state.reservations).toHaveLength(1);
+    state.items = timeline;
+    mutation(timeline[0].element);
+    await vi.advanceTimersByTimeAsync(30);
+    expectReadable(timeline[0].element);
+    nextPost();
+    await settle();
+    expect(state.acknowledgments.map(view => view.progressKey)).toEqual(["a", "b"]);
   });
 
   it("keeps neighboring posts hidden through focused video interactions", async () => {
@@ -334,14 +367,16 @@ describe("content runtime gating and route reconciliation", () => {
     expect(state.items[1].element.getAttribute("data-focusdeck-post-limit-blocked")).toBe("true");
   });
 
-  it("offers a new session on returning from details after the session target alone was reached", async () => {
+  it("keeps the finished session on returning from a thread", async () => {
     await start(1);
     expectReadable(state.items[0].element);
     await navigate("https://x.com/alice/status/123");
     await navigate("https://x.com/home");
-    expect(state.overlay?.prompt).toBe(true);
+    expect(state.overlay?.prompt).toBe(false);
     expect(state.overlay?.daily).toBe(false);
-    expect(state.items.every(({ element }) => element.hasAttribute("data-focusdeck-locked"))).toBe(true);
+    expect(state.overlay?.view?.snapshot.phase).toBe("completed");
+    expectReadable(state.items[0].element);
+    expect(state.items[1].element.inert).toBe(true);
     expect(state.context.usage.global.postsViewed).toBe(1);
   });
 
@@ -371,9 +406,11 @@ describe("content runtime gating and route reconciliation", () => {
 
     await navigate("https://x.com/alice/status/123");
     await navigate("https://x.com/home");
-    expect(state.overlay?.prompt).toBe(true);
+    expect(state.overlay?.prompt).toBe(false);
     expect(state.overlay?.daily).toBe(false);
-    expect(state.items.every(({ element }) => element.hasAttribute("data-focusdeck-locked"))).toBe(true);
+    expect(state.overlay?.view?.snapshot.phase).toBe("completed");
+    expectReadable(state.items[0].element);
+    expect(state.items[1].element.inert).toBe(true);
   });
 
   it("removes all gating once the extension context is invalidated", async () => {
@@ -435,8 +472,11 @@ describe("content runtime gating and route reconciliation", () => {
     expect(state.dailyModalShows).toBe(0);
     expect(state.overlay?.prompt).toBe(false);
     expect(doc.documentElement.style.overflow).not.toBe("hidden");
-    expectReadable(first);
     expectReadable(last);
+    state.overlay!.callbacks.onPrevious();
+    await settle();
+    expectReadable(first);
+    expect(last.hasAttribute("data-focusdeck-hidden")).toBe(true);
     expect(clickPrevented(first)).toBe(false);
     expect(clickPrevented(last)).toBe(false);
     expect(unseen.element.inert).toBe(true);
@@ -449,7 +489,10 @@ describe("content runtime gating and route reconciliation", () => {
     mutation(first);
     await vi.advanceTimersByTimeAsync(32);
     expectReadable(first);
+    nextPost();
+    await settle();
     expectReadable(last);
+    expect(first.hasAttribute("data-focusdeck-hidden")).toBe(true);
     nextPost();
     await settle();
     expect(state.reservations).toHaveLength(2);
@@ -504,8 +547,10 @@ describe("content runtime gating and route reconciliation", () => {
   });
 
   it("restores the next-post shortcut after visiting details and raising the daily cap", async () => {
-    state.context.limits.perSite.x = { maxPosts: 1 };
     await start();
+    state.context.limits.perSite.x = { maxPosts: 1 };
+    state.storageListener!({ [STORAGE_KEYS.dailyLimits]: {} }, "local");
+    await settle();
     const sessionId = state.snapshot!.sessionId;
     await navigate("https://x.com/alice/status/123");
     await navigate("https://x.com/home");
@@ -727,8 +772,15 @@ describe("content runtime gating and route reconciliation", () => {
     await starting; await settle();
     if (!allowed) {
       expect(state.items.every((item) => item.element.getAttribute("data-focusdeck-locked") === "true")).toBe(true);
-      expect(state.overlay?.view?.snapshot.focusedPostId).toBeNull();
+      expect(state.overlay?.view).toBeNull();
       expect(state.overlay?.daily).toBe(true);
+      state.context.usage.global.postsViewed = 0;
+      state.storageListener!({ [STORAGE_KEYS.dailyUsage]: {} }, "local");
+      await settle();
+      expect(state.overlay?.prompt).toBe(true);
+      expect(state.overlay?.daily).toBe(false);
+      expect(state.context.usage.global.postsViewed).toBe(0);
+      expect(state.snapshot).toBeNull();
     }
   });
 
@@ -743,6 +795,10 @@ describe("content runtime gating and route reconciliation", () => {
     state.viewRead = () => new Promise((resolve) => { release = resolve; });
     await navigate("https://x.com/home");
     expect(state.snapshot.stats.viewedPostIds).toEqual(["missing"]);
+    expect(state.overlay?.recovery?.kind).toBe("missing");
+    expect(state.reservations).toHaveLength(0);
+    state.overlay!.callbacks.onResume();
+    await settle();
     await navigate("https://x.com/alice/status/11");
     state.viewRead = null;
     release({ ...structuredClone(state.context), allowed: true });
@@ -752,6 +808,9 @@ describe("content runtime gating and route reconciliation", () => {
     expect(state.snapshot?.stats.viewedPostIds).toEqual(["missing"]);
     expect(state.context.usage.global.postsViewed).toBe(0);
     await navigate("https://x.com/home");
+    expect(state.overlay?.recovery?.kind).toBe("missing");
+    state.overlay!.callbacks.onResume();
+    await settle();
     expect(state.overlay?.view?.snapshot.stats.viewedPostIds).toEqual(["missing", "a"]);
     expect(state.context.usage.global.postsViewed).toBe(1);
   });
@@ -914,6 +973,31 @@ describe("content runtime gating and route reconciliation", () => {
     expect(state.context.usage.global.postsViewed).toBe(2);
   });
 
+  it("protects an adopted, charged post when only older views are loaded at the cap", async () => {
+    await navigate("https://x.com/alice/status/10");
+    state.snapshot = {
+      sessionId: "unshown", adapterId: "x", phase: "active", pauseReason: null, focusedPostId: "lost",
+      config: { themeMode: "system", postLimit: 2, minimalMode: true }, startedAt: 1, updatedAt: 2,
+      pendingPresentations: [{ progressKey: "lost", postId: "lost" }],
+      stats: { viewedPostIds: ["a", "lost"], viewedCount: 2, actions: { bookmarked: 0, notInterested: 0, openedDetails: 0 } }
+    };
+    state.claimRead = async id => ({ ...structuredClone(state.snapshot!), requiresResume: !id });
+    state.context.limits.global.maxPosts = 2;
+    state.context.usage.global.postsViewed = 2;
+    await navigate("https://x.com/home");
+    expect(state.overlay?.recovery?.kind).toBe("pending");
+    expect(state.items.every(item => item.element.hasAttribute("data-focusdeck-locked"))).toBe(true);
+    state.overlay?.callbacks.onDiscard();
+    await settle();
+    expect(state.clears).toBe(0);
+    state.items.push(handle("lost"));
+    state.overlay?.callbacks.onResume();
+    await settle();
+    expect(state.acknowledgments.map(view => view.progressKey)).toEqual(["lost"]);
+    expect(state.reservations).toHaveLength(0);
+    expectReadable(state.items[2].element);
+  });
+
   it.each([20, 1])("presents and acknowledges recovered charged progress at both caps (target=%s)", async (postLimit) => {
     await navigate("https://x.com/alice/status/10");
     state.snapshot = {
@@ -996,10 +1080,9 @@ describe("content runtime gating and route reconciliation", () => {
     if (trigger === "pageshow") for (const callback of events.get("pageshow") ?? []) callback({ persisted: true });
     else nextPost();
     await settle();
-    expect(state.overlay?.view?.snapshot.phase).toBe("paused");
+    expect(state.overlay?.recovery?.kind).toBe("retry");
     expect(state.overlay?.status).toContain("Session ownership is unavailable");
-    expect(state.items[0].element.getAttribute("data-focusdeck-focused")).toBe("true");
-    expect(state.items[1].element.getAttribute("data-focusdeck-hidden")).toBe("true");
+    expect(state.items.every(item => item.element.hasAttribute("data-focusdeck-locked"))).toBe(true);
     expect(state.context.usage.global.postsViewed).toBe(1);
     expect(state.reservations).toHaveLength(1);
   });
@@ -1026,7 +1109,7 @@ describe("content runtime gating and route reconciliation", () => {
     state.commitRead = async () => ({ ...structuredClone(state.context), allowed: false, denialReason: "expired" });
     await start();
     expect(state.reservations).toHaveLength(2);
-    expect(state.overlay?.view?.snapshot.phase).toBe("paused");
+    expect(state.overlay?.recovery?.snapshot.phase).toBe("paused");
     expect(state.overlay?.prompt).toBe(true);
     expect(state.overlay?.status).toContain("Start the session again to retry");
     expect(state.items.every((item) => item.element.getAttribute("data-focusdeck-locked") === "true")).toBe(true);

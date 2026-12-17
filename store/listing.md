@@ -18,9 +18,9 @@ FocusDeck turns your X feed into a deliberate, one-post-at-a-time read. No infin
 
 **How it works**
 
-• On the home feed, FocusDeck asks how many posts you want: 10, 20, 30, or a custom number. The feed stays hidden until you start.
-• Only the focused post is visible, in X's own post UI. Move with J/K or the arrow keys.
-• When you reach your number, the session ends. Posts you've seen stay readable; the rest are locked.
+• Pick 10, 20, 30 or a custom number in the feed. Chat, Notifications and the composer stay available.
+• Read one post at a time in X’s own interface. Hover over the count or use Tab to reveal controls. Move with J/K or the arrow keys.
+• End early or reach your target. Revisit loaded posts you’ve seen or choose Close tab.
 • An optional daily limit caps posts across all sessions and resets at local midnight.
 • Opening a post, thread, or media pauses the session, and coming back resumes it. Reading replies doesn't count.
 • Ads are always hidden. You can also hide X's right sidebar (Search stays) and Explore, Follow, and Premium.
@@ -29,20 +29,20 @@ FocusDeck turns your X feed into a deliberate, one-post-at-a-time read. No infin
 **What FocusDeck doesn't do**
 
 • Replace X's post UI. Posts look exactly as they do on X.
-• Act on its own. Open, Save, and Hide run only when you press them, and Save and Hide are limited to one per second.
+• Act on its own. Bookmark and “Not interested” use X’s own controls and share a one-second rate limit. FocusDeck asks before sending feedback.
 • Load remote code or send data anywhere. Settings and counts stay in your browser's local storage.
 
 **Settings**
 
-Click the toolbar icon to open Settings. Set the daily limit and see today's count, hide distractions, let Following scroll freely, pick a theme (System, Light, or Dark), and clear an unfinished session.
+Click the toolbar icon to open Settings. Set the daily limit and see today's count, hide distractions, let Following scroll freely, pick a theme (System, Light, or Dark), reset today’s count, and forget unfinished sessions from closed tabs.
 
 **Keyboard shortcuts**
 
-• J or ↓: next post
-• K or ↑: previous post
-• O: open the post in a background tab
-• S: bookmark
-• X: not interested
+• J or ↓ for the next post
+• K or ↑ for the previous post
+• O to open the post in a background tab
+• S to bookmark on X
+• X to confirm “Not interested” on X
 
 ---
 
@@ -82,7 +82,7 @@ Used for four purposes only:
 No browsing history, tab URLs, or other tab metadata is collected or stored.
 
 ### Host permissions (`*://*.x.com/*`, `*://*.twitter.com/*`)
-Content scripts run only on X / Twitter pages to apply the focus layer, manage session state, and support user-initiated feed actions (Open, Save, Hide) using native page context.
+Content scripts run only on X / Twitter pages to apply the focus layer, manage session state, and support user-initiated feed actions (Open in background, Bookmark on X, Not interested) using native page context.
 
 ---
 
@@ -121,12 +121,12 @@ Located in `store/screenshots/`:
 
 | # | File | Shows |
 |---|------|-------|
-| 1 | `1-settings.png` | Settings page: daily limit with today's count, feed options, theme, and session data |
-| 2 | `2-blocked-posts.png` | Active session: one focused post with the session counter and Open / Save / Hide bar |
-| 3 | `3-daily-limit.png` | Daily limit dialog: posts viewed today with Close tab and Open settings |
-| 4 | `4-session-start.png` | Session prompt: choose 10, 20, 30, or a custom number of posts |
+| 1 | `1-settings.png` | Settings with today’s count, feed preferences, appearance and local data |
+| 2 | `2-blocked-posts.png` | One post with the session count below it |
+| 3 | `3-daily-limit.png` | Daily limit with today’s count, Close tab and Open settings |
+| 4 | `4-session-start.png` | Feed chooser with 10, 20, 30 and Custom |
 
-Screenshots show the X feed with names, handles, and profile photos masked.
+Screenshots show the unpacked extension on a local example feed with fictional posts and profiles.
 
 ### Uploaded resolution
 All screenshots in `store/screenshots/` are 1280×800.

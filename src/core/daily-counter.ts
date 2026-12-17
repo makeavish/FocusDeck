@@ -57,21 +57,16 @@ export function applyUsageDelta(usage: DailyUsage, siteId: string, delta: { post
   };
 }
 
+export function remainingDailyPosts(limits: DailyLimitsConfig, usage: DailyUsage, siteId: string): number | null {
+  const global = limits.global.maxPosts;
+  const local = limits.perSite[siteId]?.maxPosts ?? 0;
+  const left = Math.min(
+    global > 0 ? global - usage.global.postsViewed : Infinity,
+    local > 0 ? local - (usage.perSite[siteId]?.postsViewed ?? 0) : Infinity
+  );
+  return Number.isFinite(left) ? Math.max(0, left) : null;
+}
+
 export function isDailyLimitReached(limits: DailyLimitsConfig, usage: DailyUsage, siteId: string): boolean {
-  const siteUsage = usage.perSite[siteId] ?? emptyBucket();
-  const siteLimit = limits.perSite[siteId];
-
-  if (limits.global.maxPosts > 0 && usage.global.postsViewed >= limits.global.maxPosts) {
-    return true;
-  }
-
-  if (!siteLimit) {
-    return false;
-  }
-
-  if (siteLimit.maxPosts > 0 && siteUsage.postsViewed >= siteLimit.maxPosts) {
-    return true;
-  }
-
-  return false;
+  return remainingDailyPosts(limits, usage, siteId) === 0;
 }
