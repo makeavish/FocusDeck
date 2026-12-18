@@ -4,10 +4,11 @@ import {
 } from "@/adapters/x-dom";
 import { AdapterRegistry } from "@/core/adapter-registry";
 import { ActionDispatcher } from "@/core/action-dispatcher";
-import { isDailyLimitReached, millisecondsUntilMidnight } from "@/core/daily-counter";
+import { isDailyLimitReached, millisecondsUntilMidnight, remainingDailyPosts } from "@/core/daily-counter";
 import { DeckEngine, type DeckViewState } from "@/core/deck-engine";
 import { resolveSessionStartConfig } from "@/core/session-config";
 import { installKeyboardShortcuts } from "@/content/keyboard";
+import type { Recovery } from "@/content/overlay/chooser";
 import { OverlayController } from "@/content/overlay/overlay";
 import {
   isFollowingBypassActive,
@@ -42,6 +43,8 @@ registry.register(new XAdapter());
 const adapter = registry.resolve(window.location.href);
 
 const FOCUS_STYLE_ID = "focusdeck-native-layer-style";
+// Search suggestions and Chat can stay open beside the feed. Only yield the whole column to a popup.
+const X_POPUP = ":is([aria-modal='true'], #layers [role='dialog'], #layers [role='menu'], [role='menu']:focus-within):not([hidden], [aria-hidden='true'])";
 const dispatcher = new ActionDispatcher();
 
 let overlay: OverlayController | null = null;
@@ -49,7 +52,8 @@ let engine: DeckEngine | null = null;
 let siteSettings: SiteSettings | null = null;
 let keyboardCleanup: (() => void) | null = null;
 let statusTimerId: number | null = null;
-let resumeRecoveryTimerIds: number[] = [];
+let recovery: Recovery | null = null;
+let endedEarly = false;
 // A completed session stays restricted to viewed posts even after the daily allowance resets.
 let postLimitExploreMode: "daily" | "session" | "both" | null = null;
 let contextInvalidated = false;
@@ -64,6 +68,9 @@ let feedMutationObserver: MutationObserver | null = null;
 let feedMutationRafId = 0;
 let feedMutationPending = false;
 let managedFeedActive = false;
+// X can publish the feed URL before replacing the previous route's DOM.
+let threadCards = new WeakMap<HTMLElement, string>();
+let awaitingTimeline = false;
 let managedFeedContext: Promise<DailyContext> | null = null;
 let lastFocusedVideoHydrationPostId: string | null = null;
 let idleRouteSyncInFlight = false;
@@ -71,20 +78,17 @@ let focusLayerFreezePostId: string | null = null;
 let focusLayerFreezeUntil = 0;
 let videoPlaybackBypassPostId: string | null = null;
 let videoPlaybackBypassUntil = 0;
-let popupScrollLocked = false;
-let popupScrollUnlock: (() => void) | null = null;
 let routeGeneration = 0;
 let promptGeneration = 0;
 let startGeneration = 0;
 let startInFlight: Promise<boolean> | null = null;
 let dailyRefreshGeneration = 0;
 let midnightTimerId: number | null = null;
-// Cards currently allowed to show, keyed to the post identity they had when allowed.
-const allowedCardIds = new WeakMap<HTMLElement, string>();
+// X can update existing timeline rows before replacing them with a thread.
+const timelineCardIds = new WeakMap<HTMLElement, string>();
 
 const AD_HIDDEN_ATTR = "data-focusdeck-ad-hidden";
 const DISTRACTION_HIDDEN_ATTR = "data-focusdeck-distraction-hidden";
-const SCROLL_BLOCK_KEYS = new Set([" ", "Spacebar", "PageUp", "PageDown", "Home", "End", "ArrowUp", "ArrowDown"]);
 
 function wait(ms: number): Promise<void> {
   return new Promise((resolve) => {
@@ -126,8 +130,7 @@ async function closeFeedTab(): Promise<void> {
     // fallback handled below
   }
 
-  await stopSession();
-  setStatus("Couldn't close this tab. Session stopped instead.");
+  setStatus("Couldn’t close this tab. Use your browser’s close button.");
 }
 
 function ensureOverlay(): OverlayController {
@@ -139,21 +142,18 @@ function ensureOverlay(): OverlayController {
     onStartSession: (partial) => {
       void startSession(partial);
     },
-    onAction: (action) => {
-      void runAction(action, true);
+    onAction: (action, target) => void runAction(action, target),
+    onOpenPost: () => void openFocusedPostInBackground(),
+    isBookmarked: handle => adapter?.isBookmarked?.(handle) ?? false,
+    onCloseTab: () => void closeFeedTab(),
+    onOpenSettings: () => void openSettingsPage(),
+    onPrevious: () => void movePrevious(),
+    onNext: () => void moveNext(),
+    onEnd: () => engine?.end(),
+    onResume: () => {
+      if (recovery) void startSession({}, recovery.snapshot, recovery.kind === "missing");
     },
-    onOpenPost: () => {
-      void openFocusedPostInBackground();
-    },
-    onDismissDailyLimit: () => {
-      void closeFeedTab();
-    },
-    onOpenSettings: () => {
-      void openSettingsPage();
-    },
-    onBlockingModalVisibilityChange: (visible) => {
-      setPopupScrollLocked(visible);
-    }
+    onDiscard: () => void discardRecovery()
   });
 
   overlay.mount();
@@ -164,13 +164,13 @@ function applyThemeModeFromConfig(config: SessionConfig | null | undefined): voi
   ensureOverlay().setThemeMode(config?.themeMode ?? "system");
 }
 
-function setStatus(message: string, timeoutMs = 2400): void {
+function setStatus(message: string, timeoutMs = 2400, retry = false): void {
   if (contextInvalidated) {
     return;
   }
 
   const overlayRef = ensureOverlay();
-  overlayRef.setStatus(message);
+  overlayRef.setStatus(message, retry);
 
   if (statusTimerId !== null) {
     window.clearTimeout(statusTimerId);
@@ -182,7 +182,7 @@ function setStatus(message: string, timeoutMs = 2400): void {
   }, timeoutMs);
 }
 
-function showDailyLimitModal(usage?: DailyUsage | null): void {
+function showDailyLimit(usage?: DailyUsage | null): void {
   if (postLimitExploreMode || !isFeedRoute(window.location.href) || !siteSettings?.enabled || shouldSuppressFollowingLimitUi(isFollowingFeedBypassActive())) {
     overlay?.setDailyLimitReached(false);
     return;
@@ -190,20 +190,8 @@ function showDailyLimitModal(usage?: DailyUsage | null): void {
 
   const overlayRef = ensureOverlay();
   const usageSource = usage ?? engine?.getDailyUsage() ?? null;
-  const siteUsage = usageSource && adapter ? usageSource.perSite[adapter.id] : undefined;
-  const postsToday = usageSource ? Math.max(0, siteUsage?.postsViewed ?? usageSource.global.postsViewed) : null;
-  overlayRef.setDailyLimitContext({
-    postsToday,
-    siteLabel: adapter?.name ?? "this site"
-  });
+  overlayRef.setDailyLimitContext({ postsToday: usageSource?.global.postsViewed ?? null });
   overlayRef.setDailyLimitReached(true);
-}
-
-function clearResumeRecoveryTimers(): void {
-  for (const timerId of resumeRecoveryTimerIds) {
-    window.clearTimeout(timerId);
-  }
-  resumeRecoveryTimerIds = [];
 }
 
 function isStoredSnapshotResumable(snapshot: SessionSnapshot | null | undefined): snapshot is SessionSnapshot {
@@ -214,17 +202,65 @@ function isStoredSnapshotResumable(snapshot: SessionSnapshot | null | undefined)
   return true;
 }
 
-async function resumeStoredSession(snapshot?: SessionSnapshot | null): Promise<boolean> {
-  const nextSnapshot = snapshot ?? (await claimSessionSnapshot(adapter!.id));
-  if (!isStoredSnapshotResumable(nextSnapshot)) {
-    return false;
-  }
+function offerRecovery(next: Recovery): void {
+  recovery = next;
+  if (!isFeedRoute(window.location.href) || isFollowingFeedBypassActive()) return;
+  setFeedLocked(true, true);
+  clearSessionKeyboardShortcuts();
+  ensureOverlay().setRecovery(next);
+}
 
-  const started = await startSession({}, nextSnapshot);
-  if (started) {
-    setStatus("Resumed session.", 2000);
+async function discardRecovery(): Promise<void> {
+  if (!recovery || startInFlight) return;
+  const current = recovery;
+  ensureOverlay().setWaiting(true);
+  try {
+    if (engine) {
+      const previous = engine;
+      engine = null;
+      await previous.dispose();
+    }
+    await clearOwnedSessionSnapshot(current.snapshot.sessionId);
+    if (recovery === current) recovery = null;
+    overlay?.setWaiting(false);
+    await maybeShowPrompt();
+  } catch {
+    overlay?.setWaiting(false, "Couldn’t end the session. Try again.");
   }
-  return started;
+}
+
+function presentReader(view: DeckViewState): void {
+  if (!isFeedRoute(window.location.href) || isFollowingFeedBypassActive() || recovery || awaitingTimeline) return;
+  if (!view.focusedHandle && !postLimitExploreMode) return;
+  const finish = !postLimitExploreMode ? undefined :
+    postLimitExploreMode !== "session" ? "daily" : endedEarly ? "early" : "session";
+  const overlayRef = ensureOverlay();
+  if (overlayRef.isPromptOrDailyLimitVisible()) {
+    overlayRef.setWaiting(false);
+    overlayRef.setStatus(null);
+  }
+  overlayRef.setView(view, finish);
+}
+
+function rememberThreadCards(cards: Iterable<HTMLElement>): void {
+  // A media viewer leaves the timeline mounted, including new rows arriving underneath it.
+  if (/\/(photo|video)\/\d+\/?$/.test(new URL(window.location.href).pathname)) return;
+  for (const card of cards) {
+    const id = adapter?.getHandleId?.(card);
+    if (id && timelineCardIds.get(card) !== id) threadCards.set(card, id);
+  }
+}
+
+function holdThreadDuringReturn(): boolean {
+  if (!awaitingTimeline || !adapter) return false;
+  const items = adapter.getFeedItems();
+  if (items.some(item => threadCards.get(item.element) === item.id)) {
+    setFeedLocked(true, true, items);
+    return true;
+  }
+  awaitingTimeline = false;
+  threadCards = new WeakMap();
+  return false;
 }
 
 async function syncFollowingFeedBypassState(): Promise<boolean> {
@@ -232,6 +268,7 @@ async function syncFollowingFeedBypassState(): Promise<boolean> {
     return false;
   }
 
+  if (holdThreadDuringReturn()) return true;
   const bypassActive = isFollowingFeedBypassActive();
   if (bypassActive) {
     managedFeedActive = false;
@@ -241,7 +278,6 @@ async function syncFollowingFeedBypassState(): Promise<boolean> {
     }
 
     clearSessionKeyboardShortcuts();
-    clearResumeRecoveryTimers();
     clearFocusLayer();
     clearPostLimitBlockedMarkers();
     hideOverlaySessionUi();
@@ -274,56 +310,47 @@ async function syncFollowingFeedBypassState(): Promise<boolean> {
     (shouldResumeFromFollowingBypass(engine.getPhase(), engine.getPauseReason()) || engine.hasRoutePause() ||
       ["details", "navigation"].includes(engine.getPauseReason() ?? ""))
   ) {
-    const currentEngine = engine;
-    installSessionKeyboardShortcuts();
-    await currentEngine.resume();
-    const view = currentEngine.getViewState();
-    const restored = await currentEngine.restoreFocus(view?.snapshot.focusedPostId ?? null, false);
-    if (!restored) {
-      await currentEngine.focusNearestToViewportCenter(true);
-    }
-    if (engine !== currentEngine || !isFeedRoute(window.location.href) || isFollowingFeedBypassActive()) {
-      return false;
-    }
-    scheduleResumeFocusRecovery();
-    applyFocusLayer(currentEngine.getViewState());
-    setStatus("Resumed session.", 2000);
-    return false;
+    await resumeOnFeed();
   }
 
-  if (postLimitExploreMode) {
+  if (postLimitExploreMode && managedFeed) {
+    installSessionKeyboardShortcuts();
     schedulePostLimitEnforcement();
+  } else if (managedFeed && engine && recovery && !startInFlight) {
+    offerRecovery(recovery);
   }
 
   return false;
 }
 
-function scheduleResumeFocusRecovery(): void {
-  clearResumeRecoveryTimers();
-  const delays = [0, 120, 300, 650, 1100, 1700];
-
-  for (const delay of delays) {
-    const timerId = window.setTimeout(async () => {
-      if (!engine || engine.getPhase() !== "active" || !isFeedRoute(window.location.href)) {
-        return;
-      }
-
-      const current = engine.getViewState();
-      if (current?.focusedHandle) {
-        applyFocusLayer(current);
-        return;
-      }
-
-      const currentEngine = engine;
-      await currentEngine.focusNearestToViewportCenter(true);
-      const recovered = engine === currentEngine ? currentEngine.getViewState() : null;
-      if (recovered?.focusedHandle) {
-        applyFocusLayer(recovered);
-      }
-    }, delay);
-
-    resumeRecoveryTimerIds.push(timerId);
+async function resumeOnFeed(): Promise<void> {
+  const current = engine;
+  if (!current || recovery || startInFlight) return;
+  const before = current.getViewState();
+  if (!before) return;
+  const id = before.snapshot.focusedPostId;
+  if (id && !before.feedItems.length) {
+    // Use the same bounded wait as a reload if X briefly removes the entire timeline.
+    await startSession({}, before.snapshot);
+    return;
   }
+  const restored = before.feedItems.find(item => item.id === id);
+  const key = restored && (adapter?.getProgressKey ? adapter.getProgressKey(restored) : restored.id);
+  if (id && (!key || !before.snapshot.stats.viewedPostIds.includes(key))) {
+    // The timeline is back, but the original post isn't loaded.
+    await current.pause("manual");
+    offerRecovery({ kind: "missing", snapshot: before.snapshot });
+    return;
+  }
+  await current.resume();
+  if (engine !== current || current.getPhase() !== "active" || !isFeedRoute(window.location.href)) return;
+  installSessionKeyboardShortcuts();
+  if (id) await current.restoreFocus(id);
+  else await current.focusNearestToViewportCenter(true);
+  if (engine !== current || !isFeedRoute(window.location.href) || isFollowingFeedBypassActive()) return;
+  const view = current.getViewState();
+  if (view) presentReader(view);
+  applyFocusLayer(view);
 }
 
 function ensureFocusLayerStyle(): void {
@@ -334,10 +361,13 @@ function ensureFocusLayerStyle(): void {
   const style = document.createElement("style");
   style.id = FOCUS_STYLE_ID;
   style.textContent = `
+    :is([data-focusdeck-focused], [data-focusdeck-locked], [data-focusdeck-hidden]) {
+      scroll-margin-block: 64px 114px;
+    }
+
     [data-focusdeck-hidden='true'] {
       visibility: hidden !important;
       pointer-events: none !important;
-      transition: visibility 0ms linear 100ms;
     }
 
     [data-focusdeck-locked='true'] {
@@ -369,71 +399,15 @@ function ensureFocusLayerStyle(): void {
       display: none !important;
     }
 
-    [data-focusdeck-post-limit-blocked='true'] {
-      position: relative !important;
-      overflow: hidden !important;
-      pointer-events: auto !important;
-      cursor: not-allowed !important;
-    }
-
-    [data-focusdeck-post-limit-blocked='true'] > * {
-      filter: blur(40px) saturate(0) brightness(0.05) !important;
-      opacity: 0 !important;
-      pointer-events: none !important;
-      user-select: none !important;
-    }
-
-    [data-focusdeck-post-limit-blocked='true']::before {
-      content: "" !important;
-      position: absolute !important;
-      inset: 0 !important;
-      background:
-        repeating-linear-gradient(
-          135deg,
-          rgba(120, 128, 168, 0.1) 0 1px,
-          transparent 1px 9px
-        ),
-        rgba(120, 128, 168, 0.06) !important;
-      z-index: 4 !important;
-      pointer-events: auto !important;
-    }
-
-    [data-focusdeck-post-limit-blocked='true']::after {
-      content: "Limit reached. You can revisit posts from this session." !important;
-      position: absolute !important;
-      left: 50% !important;
-      top: 50% !important;
-      transform: translate(-50%, -50%) !important;
-      z-index: 5 !important;
-      width: max-content !important;
-      max-width: calc(100% - 32px) !important;
-      color: #eceefe !important;
-      background: #1b1e3a !important;
-      border-radius: 10px !important;
-      padding: 7px 12px !important;
-      font: 500 12px/1.4 -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif !important;
-      text-align: center !important;
+    [data-focusdeck-post-limit-blocked='true'],
+    :is([data-focusdeck-hidden='true'], [data-focusdeck-locked='true'], [data-focusdeck-post-limit-blocked='true']) * {
+      visibility: hidden !important;
       pointer-events: none !important;
     }
 
-    [data-focusdeck-focused='true'] {
-      visibility: visible !important;
-      opacity: 1 !important;
-      filter: none !important;
-      outline: none !important;
-      position: relative !important;
-      border-radius: 16px !important;
-      box-shadow: inset 0 0 0 2px rgba(83, 99, 230, 0.9) !important;
-      pointer-events: auto !important;
-      transition: opacity 120ms ease;
-    }
-
-    [data-focusdeck-dimmed='true'] {
-      visibility: visible !important;
-      opacity: 0.38 !important;
-      filter: saturate(0.75) !important;
-      pointer-events: none !important;
-      transition: opacity 120ms ease;
+    /* Let X's own preferences, composer, media viewer and menus appear above the timeline. */
+    body:has(${X_POPUP}) ~ #${OVERLAY_HOST_ID} {
+      display: none !important;
     }
   `;
   document.head.append(style);
@@ -480,25 +454,36 @@ function clearPostLimitBlockedMarkers(): void {
 }
 
 function enforcePostLimitExploreMode(): void {
-  if (!postLimitExploreMode || !adapter || !isFeedRoute(window.location.href) || isFollowingFeedBypassActive()) {
+  if (awaitingTimeline || !postLimitExploreMode || !adapter || !isFeedRoute(window.location.href) || isFollowingFeedBypassActive()) {
     return;
   }
 
+  const view = engine?.getViewState();
+  if (!view) return;
   setFeedLocked(false);
   setAuxiliaryUiHidden(false);
-  for (const handle of adapter.getFeedItems()) {
-    applyPostLimitStateForHandle(handle);
+  for (const handle of view.feedItems) {
+    const blocked = applyPostLimitStateForHandle(handle);
+    if (!blocked && handle.element === view.focusedHandle?.element) {
+      handle.element.removeAttribute("data-focusdeck-hidden");
+      handle.element.setAttribute("data-focusdeck-focused", "true");
+    } else {
+      handle.element.removeAttribute("data-focusdeck-focused");
+      handle.element.setAttribute("data-focusdeck-hidden", "true");
+    }
+    handle.element.removeAttribute("data-focusdeck-locked");
   }
+  presentReader(view);
 }
 
 function applyPostLimitStateForHandle(handle: PostHandle): boolean {
   const progressKey = adapter?.getProgressKey ? adapter.getProgressKey(handle) : handle.id;
   const viewed = isHandleViewedInPostLimit(postLimitViewedProgressKeys, handle.id, progressKey);
 
+  timelineCardIds.set(handle.element, handle.id);
   if (viewed) {
     handle.element.removeAttribute("data-focusdeck-post-limit-blocked");
     (handle.element as HTMLElement & { inert?: boolean }).inert = false;
-    allowedCardIds.set(handle.element, handle.id);
 
     // Keep both key forms for viewed posts so DOM key transitions remain playable.
     postLimitViewedProgressKeys.add(handle.id);
@@ -511,7 +496,6 @@ function applyPostLimitStateForHandle(handle: PostHandle): boolean {
 
   handle.element.setAttribute("data-focusdeck-post-limit-blocked", "true");
   (handle.element as HTMLElement & { inert?: boolean }).inert = true;
-  allowedCardIds.delete(handle.element);
   return true;
 }
 
@@ -531,11 +515,6 @@ function enablePostLimitExploreMode(reason: "daily" | "session", viewedProgressK
     return;
   }
 
-  if (!postLimitExploreMode) {
-    clearFocusLayer();
-    clearResumeRecoveryTimers();
-    hideOverlaySessionUi();
-  }
   postLimitExploreMode = reason;
   const currentHandleKeys: PostLimitHandleKey[] = adapter.getFeedItems().map((handle) => ({
     handleId: handle.id,
@@ -556,7 +535,9 @@ function installSessionKeyboardShortcuts(): void {
   }
 
   keyboardCleanup = installKeyboardShortcuts({
-    isActive: () => engine?.getPhase() === "active" && isFeedRoute(window.location.href) && !isFollowingFeedBypassActive() && !popupScrollLocked,
+    isActive: () => Boolean(engine && (engine.getPhase() === "active" || postLimitExploreMode)) &&
+      isFeedRoute(window.location.href) && !isFollowingFeedBypassActive() && !overlay?.busy &&
+      !document.querySelector(X_POPUP),
     onNext: () => {
       void moveNext();
     },
@@ -564,10 +545,10 @@ function installSessionKeyboardShortcuts(): void {
       void movePrevious();
     },
     onBookmark: () => {
-      void runAction("bookmark", true);
+      void runAction("bookmark");
     },
     onNotInterested: () => {
-      void runAction("notInterested", true);
+      overlay?.confirmFeedback();
     },
     onOpenPost: () => {
       void openFocusedPostInBackground();
@@ -600,6 +581,7 @@ function setFeedLocked(locked: boolean, force = false, feedItems?: PostHandle[])
 
   for (const handle of feedItems ?? adapter.getFeedItems()) {
     if (shouldLock) {
+      if (!awaitingTimeline) timelineCardIds.set(handle.element, handle.id);
       handle.element.setAttribute("data-focusdeck-locked", "true");
       handle.element.removeAttribute("data-focusdeck-focused");
       handle.element.removeAttribute("data-focusdeck-hidden");
@@ -612,95 +594,6 @@ function setFeedLocked(locked: boolean, force = false, feedItems?: PostHandle[])
 
 function isAdCell(cell: HTMLElement): boolean {
   return isXAdUnit(cell);
-}
-
-function isInputLikeElement(target: EventTarget | null): boolean {
-  if (!(target instanceof HTMLElement)) {
-    return false;
-  }
-
-  if (target.isContentEditable) {
-    return true;
-  }
-
-  const tag = target.tagName;
-  return tag === "INPUT" || tag === "TEXTAREA" || tag === "SELECT";
-}
-
-function setPopupScrollLocked(locked: boolean): void {
-  if (popupScrollLocked === locked) {
-    return;
-  }
-
-  popupScrollLocked = locked;
-
-  if (!locked) {
-    popupScrollUnlock?.();
-    popupScrollUnlock = null;
-    return;
-  }
-
-  const htmlElement = document.documentElement;
-  const bodyElement = document.body;
-
-  const previous = {
-    htmlOverflow: htmlElement.style.overflow,
-    htmlOverscrollBehavior: htmlElement.style.overscrollBehavior,
-    bodyOverflow: bodyElement?.style.overflow ?? "",
-    bodyOverscrollBehavior: bodyElement?.style.overscrollBehavior ?? ""
-  };
-
-  htmlElement.style.overflow = "hidden";
-  htmlElement.style.overscrollBehavior = "none";
-
-  if (bodyElement) {
-    bodyElement.style.overflow = "hidden";
-    bodyElement.style.overscrollBehavior = "none";
-  }
-
-  const blockScrollEvent = (event: Event): void => {
-    // A modal taller than the viewport scrolls internally (it uses overscroll containment).
-    const insideModal = event
-      .composedPath()
-      .some((node) => node instanceof HTMLElement && node.classList.contains("fd-modal"));
-    if (insideModal) {
-      return;
-    }
-
-    event.preventDefault();
-  };
-  const blockScrollKey = (event: KeyboardEvent): void => {
-    if (!SCROLL_BLOCK_KEYS.has(event.key)) {
-      return;
-    }
-
-    // Let overlay controls (custom target input, Space on buttons) handle their own keys.
-    const path = event.composedPath();
-    const fromOverlay = path.some((node) => node instanceof HTMLElement && node.id === OVERLAY_HOST_ID);
-    if (fromOverlay || isInputLikeElement(path[0] ?? event.target)) {
-      return;
-    }
-
-    event.preventDefault();
-  };
-
-  document.addEventListener("wheel", blockScrollEvent, { capture: true, passive: false });
-  document.addEventListener("touchmove", blockScrollEvent, { capture: true, passive: false });
-  document.addEventListener("keydown", blockScrollKey, true);
-
-  popupScrollUnlock = () => {
-    document.removeEventListener("wheel", blockScrollEvent, true);
-    document.removeEventListener("touchmove", blockScrollEvent, true);
-    document.removeEventListener("keydown", blockScrollKey, true);
-
-    htmlElement.style.overflow = previous.htmlOverflow;
-    htmlElement.style.overscrollBehavior = previous.htmlOverscrollBehavior;
-
-    if (bodyElement) {
-      bodyElement.style.overflow = previous.bodyOverflow;
-      bodyElement.style.overscrollBehavior = previous.bodyOverscrollBehavior;
-    }
-  };
 }
 
 function setAdUnitsHidden(force = false): void {
@@ -856,8 +749,6 @@ function setAuxiliaryUiHidden(hidden: boolean, force = false, feedItems?: PostHa
   }
 
   const targets = [
-    "[data-testid='sidebarColumn']",
-    "aside",
     "[aria-label='Timeline: Trending now']",
     "[data-testid='whoToFollow']",
     "[data-who-to-follow]",
@@ -896,15 +787,12 @@ function setAuxiliaryUiHidden(hidden: boolean, force = false, feedItems?: PostHa
 }
 
 function isAllowedCardUnchanged(card: HTMLElement): boolean {
-  const allowedId = allowedCardIds.get(card);
-  if (!allowedId || !adapter?.getHandleId) {
+  const timelineId = timelineCardIds.get(card);
+  if (!timelineId || !adapter?.getHandleId) {
     return false;
   }
 
-  const shown = postLimitExploreMode
-    ? !card.hasAttribute("data-focusdeck-post-limit-blocked")
-    : card.hasAttribute("data-focusdeck-focused");
-  return shown && adapter.getHandleId(card) === allowedId;
+  return card.hasAttribute("data-focusdeck-focused") && adapter.getHandleId(card) === timelineId;
 }
 
 async function reconcileFocusedPost(currentEngine: DeckEngine, view: DeckViewState | null): Promise<void> {
@@ -930,10 +818,13 @@ function ensureFeedMutationObserver(): void {
       return;
     }
 
+    if (lastRoute !== window.location.href) void handleRouteChange();
     if (!hasXFeedMutation(records)) {
       return;
     }
 
+    overlay?.scheduleLayout();
+    if (isDetailRoute(window.location.href)) rememberThreadCards(getXMutationCards(records));
     // Only touched cards need synchronous safety; broad reconciliation runs once per frame.
     if (isFeedRoute(window.location.href) && !isFollowingFeedBypassActive()) {
       if (!managedFeedActive && !feedLocked) setFeedLocked(true, true);
@@ -969,6 +860,10 @@ function ensureFeedMutationObserver(): void {
         const view = currentEngine?.getViewState() ?? null;
         setAuxiliaryUiHidden(postLimitExploreMode ? false : isFeedRoute(window.location.href), true, view?.feedItems);
 
+        if (recovery) {
+          setFeedLocked(true, true, view?.feedItems);
+          return;
+        }
         if (postLimitExploreMode) {
           enforcePostLimitExploreMode();
           return;
@@ -1185,6 +1080,10 @@ function applyFocusLayer(view: ReturnType<DeckEngine["getViewState"]>): void {
     return;
   }
 
+  if (recovery || awaitingTimeline) {
+    setFeedLocked(true, true, view?.feedItems);
+    return;
+  }
   if (postLimitExploreMode) {
     enforcePostLimitExploreMode();
     return;
@@ -1232,8 +1131,8 @@ function applyFocusLayer(view: ReturnType<DeckEngine["getViewState"]>): void {
   setFeedLocked(false);
   const handles = view.feedItems;
   for (const handle of handles) {
+    timelineCardIds.set(handle.element, handle.id);
     if (handle.element === view.focusedHandle?.element && handle.id === focusedId) {
-      allowedCardIds.set(handle.element, handle.id);
       if (!handle.element.hasAttribute("data-focusdeck-focused")) {
         handle.element.setAttribute("data-focusdeck-focused", "true");
       }
@@ -1247,7 +1146,6 @@ function applyFocusLayer(view: ReturnType<DeckEngine["getViewState"]>): void {
         handle.element.removeAttribute("data-focusdeck-locked");
       }
     } else {
-      allowedCardIds.delete(handle.element);
       if (!handle.element.hasAttribute("data-focusdeck-hidden")) {
         handle.element.setAttribute("data-focusdeck-hidden", "true");
       }
@@ -1440,37 +1338,29 @@ async function maybeShowPrompt(): Promise<void> {
     return;
   }
 
-  if (await resumeStoredSession()) {
-    return;
+  const [config, context, snapshot] = await Promise.all([getSessionConfig(), getDailyContext(), claimSessionSnapshot(adapter.id)]);
+  if (snapshot?.requiresResume && !snapshot.pendingPresentations?.length && !engine) {
+    recovery = { kind: "resume", snapshot };
   }
-
-  const [config, context] = await Promise.all([getSessionConfig(), getDailyContext()]);
-  if (!isCurrent() || !siteSettings?.enabled) {
-    return;
-  }
+  if (!isCurrent() || !siteSettings?.enabled || startInFlight) return;
   const { limits: dailyLimits, usage: dailyUsage } = context;
   applyThemeModeFromConfig(config);
-
-  if (!siteSettings.enabled) {
-    setFeedLocked(false);
-    setAuxiliaryUiHidden(false);
-    ensureOverlay().setPromptPostLimitCap(null);
-    ensureOverlay().setDailyLimitReached(false);
-    return;
-  }
-
-  if (isDailyLimitReached(dailyLimits, dailyUsage, adapter.id)) {
-    ensureOverlay().setPromptVisible(false);
-    ensureOverlay().setPromptPostLimitCap(null);
-    showDailyLimitModal(dailyUsage);
+  if (isDailyLimitReached(dailyLimits, dailyUsage, adapter.id) && !snapshot?.pendingPresentations?.length) {
+    showDailyLimit(dailyUsage);
     setAuxiliaryUiHidden(true);
     setFeedLocked(true);
     return;
   }
 
-  const remainingPosts =
-    dailyLimits.global.maxPosts > 0 ? Math.max(0, dailyLimits.global.maxPosts - dailyUsage.global.postsViewed) : null;
-
+  if (isStoredSnapshotResumable(snapshot)) {
+    if (recovery && recovery.snapshot.sessionId === snapshot.sessionId) offerRecovery({ ...recovery, snapshot });
+    else await startSession({}, snapshot);
+    return;
+  }
+  recovery = null;
+  if (snapshot) await clearOwnedSessionSnapshot();
+  if (!isCurrent()) return;
+  const remainingPosts = remainingDailyPosts(dailyLimits, dailyUsage, adapter.id);
   setAuxiliaryUiHidden(true);
   setFeedLocked(true);
   ensureOverlay().setDailyLimitReached(false);
@@ -1478,20 +1368,39 @@ async function maybeShowPrompt(): Promise<void> {
   ensureOverlay().setPromptVisible(true);
 }
 
-async function startSession(overrides: Partial<SessionConfig> = {}, resumeSnapshot?: SessionSnapshot | null): Promise<boolean> {
+async function startSession(overrides: Partial<SessionConfig> = {}, resumeSnapshot?: SessionSnapshot | null, allowReplacement = false): Promise<boolean> {
   if (startInFlight) {
     return startInFlight;
   }
   const generation = ++startGeneration;
-  startInFlight = runSessionStart(overrides, resumeSnapshot, generation);
+  let error = "";
+  ensureOverlay().setWaiting(true);
+  startInFlight = runSessionStart(overrides, resumeSnapshot, generation, allowReplacement).catch(async () => {
+    if (generation !== startGeneration) return false;
+    if (engine) {
+      const failed = engine;
+      engine = null;
+      await failed.dispose();
+    }
+    error = "Couldn’t start the session. Try again.";
+    if (resumeSnapshot) offerRecovery({ kind: "retry", snapshot: resumeSnapshot });
+    else ensureOverlay().setPromptVisible(true);
+    return false;
+  });
   try {
-    return await startInFlight;
+    const started = await startInFlight;
+    if (!started && !error && generation === startGeneration && isFeedRoute(window.location.href) &&
+        !isFollowingFeedBypassActive() && !engine && !ensureOverlay().isPromptOrDailyLimitVisible()) {
+      ensureOverlay().setPromptVisible(true);
+    }
+    return started;
   } finally {
     startInFlight = null;
+    overlay?.setWaiting(Boolean(engine?.waitingForFirstView), error || undefined);
   }
 }
 
-async function runSessionStart(overrides: Partial<SessionConfig>, resumeSnapshot: SessionSnapshot | null | undefined, generation: number): Promise<boolean> {
+async function runSessionStart(overrides: Partial<SessionConfig>, resumeSnapshot: SessionSnapshot | null | undefined, generation: number, allowReplacement: boolean): Promise<boolean> {
   const route = routeGeneration;
   const isCurrent = () => generation === startGeneration && route === routeGeneration &&
     document.visibilityState === "visible" && isFeedRoute(window.location.href);
@@ -1521,18 +1430,26 @@ async function runSessionStart(overrides: Partial<SessionConfig>, resumeSnapshot
   }
 
   if (!isCurrent()) return false;
-  const claimedSnapshot = await claimSessionSnapshot(adapter.id);
+  const claimedSnapshot = await claimSessionSnapshot(adapter.id, resumeSnapshot?.sessionId);
   if (!isCurrent()) return false;
 
-  const candidate = resumeSnapshot ?? (engine ? null : claimedSnapshot);
+  if (resumeSnapshot && (!claimedSnapshot || claimedSnapshot.sessionId !== resumeSnapshot.sessionId)) {
+    offerRecovery({ kind: "retry", snapshot: resumeSnapshot });
+    return false;
+  }
+  if (!resumeSnapshot && claimedSnapshot?.requiresResume && !claimedSnapshot.pendingPresentations?.length) {
+    offerRecovery({ kind: "resume", snapshot: claimedSnapshot });
+    return false;
+  }
+  const candidate = claimedSnapshot;
   const resumeForAdapter = isStoredSnapshotResumable(candidate) ? candidate : null;
   const pendingRecovery = resumeForAdapter?.pendingPresentations?.length;
   if (isDailyLimitReached(dailyLimits, dailyUsage, adapter.id) && !pendingRecovery) {
-    showDailyLimitModal(dailyUsage);
+    showDailyLimit(dailyUsage);
     return false;
   }
 
-  const resolved = resolveSessionStartConfig(baseConfig, overrides, resumeForAdapter, dailyLimits, dailyUsage);
+  const resolved = resolveSessionStartConfig(baseConfig, overrides, resumeForAdapter, dailyLimits, dailyUsage, adapter.id);
   const nextConfig = resolved.config;
 
   if (resolved.cappedByDailyLimit && resolved.remainingPosts !== null) {
@@ -1540,7 +1457,8 @@ async function runSessionStart(overrides: Partial<SessionConfig>, resumeSnapshot
     setStatus(`Total daily limit allows ${remainingPosts} more post${remainingPosts === 1 ? "" : "s"} today.`);
   }
 
-  applyThemeModeFromConfig(nextConfig);
+  applyThemeModeFromConfig(baseConfig);
+  endedEarly = false;
   clearPostLimitExploreMode();
 
   keyboardCleanup?.();
@@ -1549,14 +1467,15 @@ async function runSessionStart(overrides: Partial<SessionConfig>, resumeSnapshot
   if (engine) {
     const currentEngine = engine;
     engine = null;
-    await currentEngine.stop("manual");
+    await currentEngine.dispose();
   }
   if (!isCurrent()) {
     return false;
   }
 
   overlayRef.setDailyLimitReached(false);
-  overlayRef.setPromptPostLimitCap(null);
+  overlayRef.setPromptPostLimitCap(resolved.remainingPosts);
+  recovery = null;
   setAuxiliaryUiHidden(true);
   setFeedLocked(true);
 
@@ -1564,29 +1483,38 @@ async function runSessionStart(overrides: Partial<SessionConfig>, resumeSnapshot
     observeFeed: false,
     reconcileOwnership: (snapshot) => claimSessionSnapshot(adapter.id, snapshot.sessionId),
     onComplete: (summary) => {
-      if (summary.reason === "posts-limit") {
+      if (engine === localEngine) {
+        endedEarly = summary.reason === "manual";
         void finishPostLimitSession(localEngine);
       }
     },
     onDailyLimitReached: () => {
       if (engine !== localEngine || postLimitExploreMode) return;
+      const view = localEngine.getViewState();
+      if (!view || (view.snapshot.pendingPresentations?.length && !view.focusedHandle)) return;
       const viewed = localEngine.getPresentedProgressKeys();
       if (viewed.length) {
         enablePostLimitExploreMode("daily", viewed);
-        setStatus("Daily limit reached. You can revisit posts from this session.");
-      } else {
-        showDailyLimitModal(localEngine.getDailyUsage());
+        installSessionKeyboardShortcuts();
+      } else if (!view.snapshot.pendingPresentations?.length) {
+        // The last view went to a different tab. Don't resume an empty session on reset.
+        engine = null;
+        showDailyLimit(localEngine.getDailyUsage());
+        void localEngine.stop().catch(() => setStatus("Couldn’t clear the empty session."));
       }
     },
-    onWaitingForDailySlot: () => setStatus("Another tab is using the last daily slot. Retrying shortly."),
+    onWaitingForDailySlot: () => {
+      if (engine !== localEngine) return;
+      if (!overlayRef.isPromptOrDailyLimitVisible()) overlayRef.setPromptVisible(true);
+      overlayRef.setWaiting(true);
+      setStatus("Another tab is using the last daily slot. Retrying shortly.");
+    },
     onError: (message) => {
       setStatus(message);
-      if (engine === localEngine && !localEngine.getViewState()?.focusedHandle) {
-        overlayRef.setPromptVisible(true);
-        setFeedLocked(true, true);
-      }
+      const snapshot = localEngine.getViewState()?.snapshot;
+      if (engine === localEngine && snapshot) offerRecovery({ kind: "retry", snapshot });
     },
-    canCountProgress: () => engine === localEngine && document.visibilityState === "visible" &&
+    canCountProgress: () => !recovery && !awaitingTimeline && engine === localEngine && document.visibilityState === "visible" &&
       isFeedRoute(window.location.href) && siteSettings?.enabled === true && !isFollowingFeedBypassActive()
   });
 
@@ -1595,7 +1523,8 @@ async function runSessionStart(overrides: Partial<SessionConfig>, resumeSnapshot
     if (engine !== localEngine) {
       return;
     }
-    overlayRef.setView(postLimitExploreMode ? null : view);
+    if (recovery) return;
+    presentReader(view);
     applyFocusLayer(view);
   });
 
@@ -1606,7 +1535,7 @@ async function runSessionStart(overrides: Partial<SessionConfig>, resumeSnapshot
 
   while (Date.now() < startDeadline && isCurrent() && engine === localEngine && !isFollowingFeedBypassActive()) {
     attempts += 1;
-    started = await localEngine.start(nextConfig, resumeForAdapter);
+    started = await localEngine.start(nextConfig, resumeForAdapter, allowReplacement);
     if (started) {
       break;
     }
@@ -1616,7 +1545,8 @@ async function runSessionStart(overrides: Partial<SessionConfig>, resumeSnapshot
     }
 
     if (!announcedWait) {
-      setStatus("Waiting for feed to load...", 1000);
+      if (!overlayRef.isPromptOrDailyLimitVisible()) overlayRef.setPromptVisible(true);
+      overlayRef.setWaiting(true);
       announcedWait = true;
     }
 
@@ -1648,38 +1578,31 @@ async function runSessionStart(overrides: Partial<SessionConfig>, resumeSnapshot
       setAuxiliaryUiHidden(false);
       setFeedLocked(false);
     }
-    setStatus("Feed is still loading. Keep scrolling and try again in a moment.");
+    if (resumeForAdapter) offerRecovery({ kind: resumeForAdapter.pendingPresentations?.length ? "pending" : "retry", snapshot: resumeForAdapter });
+    overlayRef.setWaiting(false, "X hasn’t loaded any posts. Try again.");
     return false;
   }
 
-  overlayRef.setPromptVisible(localEngine.getPhase() === "paused" && localEngine.getPauseReason() === "manual" &&
-    !localEngine.getViewState()?.focusedHandle);
-  overlayRef.setPromptPostLimitCap(null);
-  if (engine === localEngine && localEngine.getPhase() === "active") {
+  const view = localEngine.getViewState();
+  if (view && !view.focusedHandle && !postLimitExploreMode && !recovery) {
+    if (view.snapshot.pendingPresentations?.length) offerRecovery({ kind: "pending", snapshot: view.snapshot });
+    else if (localEngine.getPauseReason() === "manual") offerRecovery({ kind: "missing", snapshot: view.snapshot });
+  }
+  if (engine === localEngine && !recovery && (localEngine.getPhase() === "active" || postLimitExploreMode)) {
     installSessionKeyboardShortcuts();
   }
-
   return true;
 }
 
 async function finishPostLimitSession(completedEngine: DeckEngine): Promise<void> {
-  if (engine !== completedEngine) {
-    return;
-  }
-
-  clearSessionKeyboardShortcuts();
-  // Keep the final post readable while the completed session is being cleared in storage.
-  if (postLimitExploreMode === "daily") {
-    postLimitExploreMode = "both";
-  } else {
-    enablePostLimitExploreMode("session", completedEngine.getViewState()?.snapshot.stats.viewedPostIds ?? []);
-  }
-  await completedEngine.stop("manual");
-  if (engine !== completedEngine) return;
-  engine = null;
-  if (isFeedRoute(window.location.href)) {
-    await refreshDailyContext();
-    if (postLimitExploreMode === "session") setStatus("Post target reached. Session ended.", 2200);
+  if (postLimitExploreMode === "daily") postLimitExploreMode = "both";
+  else enablePostLimitExploreMode("session", completedEngine.getPresentedProgressKeys());
+  installSessionKeyboardShortcuts();
+  try {
+    await completedEngine.clearCompletedSession();
+    if (engine === completedEngine) await refreshDailyContext();
+  } catch {
+    if (engine === completedEngine) setStatus("Couldn’t clear the saved session.");
   }
 }
 
@@ -1694,11 +1617,11 @@ async function stopSession(): Promise<void> {
     await currentEngine.stop("manual");
   }
 
+  recovery = null;
   clearFocusLayer();
   clearPostLimitExploreMode();
   setAuxiliaryUiHidden(isFeedRoute(window.location.href));
   setFeedLocked(true);
-  clearResumeRecoveryTimers();
   overlay?.setView(null);
   overlay?.setDailyLimitReached(false);
   await maybeShowPrompt();
@@ -1718,19 +1641,22 @@ async function movePrevious(): Promise<void> {
   }
 }
 
-async function runAction(action: AdapterAction, userGesture: boolean): Promise<void> {
-  if (!engine) {
+async function runAction(action: AdapterAction, target?: PostHandle): Promise<void> {
+  const current = engine;
+  if (!current) return;
+  const post = current.getViewState()?.focusedHandle;
+  if (target && (target.id !== post?.id || target.element !== post.element)) {
+    setStatus("The post changed. Try again.");
     return;
   }
-
-  const result = await engine.runAction(action, userGesture);
-  if (result.message) {
-    setStatus(result.message);
+  const result = await current.runAction(action, true);
+  if (current === engine && current.getFocusedPostId() === post?.id && result.message) {
+    setStatus(result.message, result.ok ? 2400 : 6000, !result.ok && action === "bookmark");
   }
 }
 
 async function openFocusedPostInBackground(): Promise<void> {
-  if (!engine || engine.getPhase() !== "active") {
+  if (!engine || (engine.getPhase() !== "active" && !postLimitExploreMode)) {
     setStatus("Start or resume a session first.");
     return;
   }
@@ -1785,32 +1711,6 @@ function isDetailRoute(url: string): boolean {
   }
 
   return /\/status\/\d+/i.test(new URL(url).pathname);
-}
-
-async function resumeFromRoutePrompt(): Promise<void> {
-  if (!engine || engine.getPhase() !== "paused") {
-    return;
-  }
-
-  const view = engine.getViewState();
-  if (view?.snapshot.pauseReason === "limit") {
-    showDailyLimitModal(engine.getDailyUsage());
-    return;
-  }
-
-  const currentEngine = engine;
-  await currentEngine.resume();
-  const restored = await currentEngine.restoreFocus(view?.snapshot.focusedPostId ?? null, false);
-  if (!restored) {
-    await currentEngine.focusNearestToViewportCenter(true);
-  }
-  if (engine !== currentEngine) {
-    return;
-  }
-  installSessionKeyboardShortcuts();
-  scheduleResumeFocusRecovery();
-
-  setStatus("Resumed session.", 2000);
 }
 
 function registerPostLimitViewportGuard(): void {
@@ -1884,12 +1784,13 @@ async function handleRouteChange(): Promise<void> {
   const wasFeed = isFeedRoute(lastRoute);
   const nowFeed = isFeedRoute(nextRoute);
   const nowDetail = isDetailRoute(nextRoute);
+  awaitingTimeline = nowFeed && (awaitingTimeline || !wasFeed);
   lastRoute = nextRoute;
   routeGeneration += 1;
   startGeneration += 1;
   promptGeneration += 1;
   if (!nowFeed) {
-    if (postLimitExploreMode === "session") clearPostLimitExploreMode();
+    if (engine?.getPhase() === "active") void engine.pause(nowDetail ? "details" : "navigation");
     hideOverlaySessionUi();
     clearSessionKeyboardShortcuts();
     clearFocusLayer();
@@ -1922,32 +1823,6 @@ async function handleRouteChange(): Promise<void> {
   if (!engine) {
     return;
   }
-  if (phase === "active" && nowDetail) {
-    await engine.pause("details");
-    setStatus("Paused (viewing details).", 1800);
-    setAuxiliaryUiHidden(false);
-    setFeedLocked(false);
-    return;
-  }
-
-  if (phase === "active" && !nowFeed) {
-    await engine.pause("navigation");
-    setAuxiliaryUiHidden(false);
-    setFeedLocked(false);
-    return;
-  }
-
-  if (nowFeed && phase === "paused") {
-    const view = engine.getViewState();
-    const routePaused =
-      engine.hasRoutePause() || view?.snapshot.pauseReason === "details" || view?.snapshot.pauseReason === "navigation";
-
-    if (routePaused) {
-      await resumeFromRoutePrompt();
-      return;
-    }
-  }
-
   if (phase === "active" && wasFeed && nowFeed) {
     await engine.focusNearestToViewportCenter(false);
     setAuxiliaryUiHidden(true);
@@ -2030,7 +1905,6 @@ function teardownOrphanedScript(): void {
   void engine?.dispose().catch(() => undefined);
   engine = null;
 
-  setPopupScrollLocked(false);
   clearFocusLayer();
   clearPostLimitBlockedMarkers();
   for (const attr of [AD_HIDDEN_ATTR, DISTRACTION_HIDDEN_ATTR, "data-focusdeck-hidden-ui"]) {
@@ -2081,12 +1955,13 @@ function registerMessageHandlers(): void {
     if (message.type === "focusdeck:stop-session") {
       return stopSession().then(() => ({ ok: true }));
     }
-
   });
 }
 
 function applyDailyContext(context: DailyContext): boolean {
-  const reached = isDailyLimitReached(context.limits, context.usage, adapter!.id);
+  const remaining = remainingDailyPosts(context.limits, context.usage, adapter!.id);
+  overlay?.setPromptPostLimitCap(remaining);
+  const reached = remaining === 0;
   if (reached) {
     if (postLimitExploreMode === "session") postLimitExploreMode = "both";
   } else {
@@ -2108,15 +1983,17 @@ async function refreshDailyContext(recoverVisibleFocus = false): Promise<void> {
   if (generation !== dailyRefreshGeneration) {
     return;
   }
+  if (holdThreadDuringReturn()) return;
   const reached = applyDailyContext(context);
   if (!isFeedRoute(window.location.href) || isFollowingFeedBypassActive() || !siteSettings?.enabled) {
     overlay?.setDailyLimitReached(false);
     return;
   }
+  if (recovery?.snapshot.pendingPresentations?.length) return;
   if (reached) {
     overlay?.setPromptVisible(false);
     if (!engine) {
-      showDailyLimitModal(context.usage);
+      showDailyLimit(context.usage);
       if (postLimitExploreMode) enforcePostLimitExploreMode();
       else setFeedLocked(true, true);
     }
@@ -2214,35 +2091,6 @@ function registerStorageWatchers(): void {
   });
 }
 
-async function maybeResumeSession(): Promise<void> {
-  if (!adapter || document.visibilityState !== "visible" || !isFeedRoute(window.location.href)) {
-    return;
-  }
-
-  const snapshot = await claimSessionSnapshot(adapter!.id);
-  if (!snapshot || snapshot.adapterId !== adapter.id) {
-    await maybeShowPrompt();
-    return;
-  }
-
-  if (!isStoredSnapshotResumable(snapshot)) {
-    await clearOwnedSessionSnapshot();
-    await maybeShowPrompt();
-    return;
-  }
-
-  if (await syncFollowingFeedBypassState()) {
-    return;
-  }
-
-  const started = await resumeStoredSession(snapshot);
-  if (started) {
-    return;
-  }
-
-  await maybeShowPrompt();
-}
-
 async function bootstrap(): Promise<void> {
   if (!adapter) {
     return;
@@ -2250,9 +2098,9 @@ async function bootstrap(): Promise<void> {
 
   ensureOverlay();
   ensureFocusLayerStyle();
-  setPopupScrollLocked(false);
   setAdUnitsHidden(true);
   ensureFeedMutationObserver();
+  if (isDetailRoute(window.location.href)) rememberThreadCards(document.querySelectorAll<HTMLElement>(X_CARD_SELECTOR));
   registerPostLimitViewportGuard();
   registerBlockedPostInteractionGuard();
   registerVideoPlaybackStabilityGuard();
@@ -2271,7 +2119,7 @@ async function bootstrap(): Promise<void> {
     setAuxiliaryUiHidden(isFeedRoute(window.location.href));
     setFeedLocked(isFeedRoute(window.location.href));
   }
-  await maybeResumeSession();
+  await maybeShowPrompt();
 }
 
 void bootstrap();

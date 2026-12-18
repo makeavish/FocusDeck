@@ -1,0 +1,83 @@
+:root, :host {
+  color-scheme: light;
+  --shadow: 0 9px 36px #17224a1a, 0 2px 8px #17224a0a;
+  font: 400 15px/1.45 -apple-system, BlinkMacSystemFont, "Segoe UI", system-ui, sans-serif;
+  color: var(--ink);
+  text-align: left;
+  direction: ltr;
+  letter-spacing: normal;
+}
+@media (prefers-color-scheme: dark) {
+  :root:not([data-fd-theme="light"]), :host([data-theme="system"]) { color-scheme: dark }
+}
+:root[data-fd-theme="dark"], :host([data-theme="dark"]) { color-scheme: dark }
+:root, :host {
+  --ink: light-dark(#141624, #f2f3fa);
+  --muted: light-dark(#5a6172, #adb3c2);
+  --paper: light-dark(white, #101116);
+  --line: light-dark(#e7e9ef, #2a2e38);
+  --stroke: light-dark(#d4d8e1, #444955);
+  --accent: light-dark(#3144cd, #aebaff);
+  --action: light-dark(#3346d3, #485de2);
+  --tint: light-dark(#eff1ff, #22294c);
+  --hover: light-dark(#f3f4f8, #24262e);
+  --invalid: light-dark(#ad2828, #ffaaa4);
+  --popup: light-dark(white, #1a1c23);
+}
+* { box-sizing: border-box }
+[hidden] { display: none !important }
+h1, h2, p { margin: 0 }
+button, input { color: inherit; font: inherit; margin: 0; padding: 0; min-width: 0 }
+button {
+  background: transparent;
+  border: 1px solid transparent;
+  border-radius: 10px;
+  min-height: 40px;
+  padding: 0 13px;
+  cursor: pointer;
+  font-weight: 550;
+}
+button:enabled:hover { background-color: var(--hover) }
+button:disabled { opacity: .46; cursor: default }
+:focus-visible { outline: 2px solid var(--accent); outline-offset: 3px }
+button.primary { color: white; background: var(--action); font-weight: 620 }
+button.primary:enabled:hover { background-color: #263ac5 }
+button.secondary { color: var(--muted) }
+input[type="text"], input[inputmode="numeric"] {
+  background: var(--paper);
+  border: 1px solid var(--stroke);
+  border-radius: 10px;
+  height: 44px;
+  text-align: center;
+  font-size: 17px;
+  font-variant-numeric: tabular-nums;
+}
+input[aria-invalid="true"] { color: var(--invalid); border-color: currentColor }
+.brand { display: inline-flex; align-items: center; gap: 8px; font-size: 14px; letter-spacing: -.32px; font-weight: 660 }
+.brand::before {
+  content: "";
+  background: url("../icons/icon-toolbar.svg") center/contain no-repeat;
+  width: 21px;
+  height: 21px;
+}
+dialog {
+  max-width: min(calc(100% - 28px), 372px);
+  border: 1px solid var(--line);
+  padding: 24px;
+  color: var(--ink);
+  background: var(--popup);
+  border-radius: 18px;
+  text-align: right;
+  box-shadow: var(--shadow);
+  pointer-events: auto;
+}
+dialog::backdrop { background: rgb(9 12 29 / 34%) }
+dialog h2, dialog p { text-align: left }
+dialog h2 { font-size: 19px; letter-spacing: -.4px; line-height: 1.3 }
+dialog p { margin: 9px 0 22px; color: var(--muted); font-size: 14px }
+dialog button + button { margin-left: 6px }
+@media (forced-colors: active) {
+  button { border: 1px solid ButtonText }
+  button:disabled { opacity: 1; color: GrayText; border-color: GrayText }
+  :focus-visible { outline-color: Highlight }
+}

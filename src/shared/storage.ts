@@ -321,3 +321,23 @@ export async function clearDailyUsage(): Promise<DailyUsage> {
   await storageSet({ [STORAGE_KEYS.dailyUsage]: reset });
   return reset;
 }
+
+// Restore only preferences exposed in Settings. Leave session history, usage and per-site limits intact.
+export async function restorePreferences(): Promise<void> {
+  const [config, limits, sites] = await Promise.all([
+    getSessionConfig(), getDailyLimits(), storageGet(STORAGE_KEYS.siteSettings)
+  ]);
+  const site = normalizeSiteSettings(sites?.x, "x");
+  await storageSet({
+    [STORAGE_KEYS.sessionConfig]: { ...config, themeMode: DEFAULT_SESSION_CONFIG.themeMode },
+    [STORAGE_KEYS.dailyLimits]: { ...limits, global: DEFAULT_DAILY_LIMITS.global },
+    [STORAGE_KEYS.siteSettings]: {
+      ...sites,
+      x: {
+        ...site,
+        hideDistractingElements: DEFAULT_SITE_SETTINGS.hideDistractingElements,
+        bypassFollowingFeed: DEFAULT_SITE_SETTINGS.bypassFollowingFeed
+      }
+    }
+  });
+}

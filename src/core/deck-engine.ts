@@ -19,6 +19,7 @@ export interface DeckViewState {
   focusedMeta: PostMeta | null;
   feedCount: number;
   feedItems: PostHandle[];
+  navigation: { position: number; canPrevious: boolean; canNext: boolean };
 }
 
 interface RuntimeState {
@@ -92,7 +93,7 @@ export class DeckEngine {
 
   async reconcileOwnership(): Promise<boolean> {
     const reconcile = this.callbacks.reconcileOwnership;
-    if (!this.state || !reconcile) return true;
+    if (!this.state || this.getPhase() === "completed" || !reconcile) return true;
     if (this.ownershipReconciliation) return this.ownershipReconciliation;
     const state = this.state;
     this.ownershipReconciliation = (async () => {
@@ -129,7 +130,7 @@ export class DeckEngine {
   }
 
   getPresentedProgressKeys(): string[] {
-    if (!this.state || !this.focusedHandle) return [];
+    if (!this.state) return [];
     const pending = this.state.snapshot.pendingPresentations ?? [];
     return this.state.snapshot.stats.viewedPostIds.filter((key) => !pending.some((view) => view.progressKey === key));
   }
@@ -147,7 +148,7 @@ export class DeckEngine {
     return () => this.listeners.delete(listener);
   }
 
-  async start(config: SessionConfig, snapshot?: SessionSnapshot | null): Promise<boolean> {
+  async start(config: SessionConfig, snapshot?: SessionSnapshot | null, allowReplacement = false): Promise<boolean> {
     if (this.state) {
       return false;
     }
@@ -218,13 +219,29 @@ export class DeckEngine {
     this.attachObserver();
     this.attachWindowTracking();
 
-    if (nextSnapshot.focusedPostId && await this.restoreFocus(nextSnapshot.focusedPostId, false)) {
+    const original = nextSnapshot.focusedPostId && this.findHandleById(nextSnapshot.focusedPostId);
+    if (original && viewedSet.has(this.getProgressKey(original) ?? "") && await this.restoreFocus(original.id)) {
       this.emit();
       this.persistSoon();
       return true;
     }
 
-    if (resumed) {
+    if (resumed && !allowReplacement && nextSnapshot.stats.viewedCount > 0) {
+      // X may still be showing a different feed or replies. Only the reader can authorize a replacement.
+      await this.pause("manual");
+      return true;
+    }
+    if (resumed && allowReplacement) {
+      const replacement = this.adapter.getFeedItems().find(item => {
+        const key = this.getProgressKey(item);
+        return key && !viewedSet.has(key);
+      });
+      if (replacement) await this.applyFocusedHandle(replacement, "navigate");
+      else {
+        this.adapter.triggerLazyLoad?.();
+        await this.pause("manual");
+      }
+    } else if (resumed) {
       await this.focusNearestToViewportCenter(true);
     } else if (!await this.focusViewport("first", true)) {
       await this.focusNearestToViewportCenter(true);
@@ -232,6 +249,11 @@ export class DeckEngine {
     this.emit();
     this.persistSoon();
     return true;
+  }
+
+  end(): void {
+    if (this.state?.snapshot.phase !== "active" || !this.focusedHandle) return;
+    this.complete("manual");
   }
 
   async stop(reason: SessionSummary["reason"] = "manual"): Promise<void> {
@@ -250,6 +272,12 @@ export class DeckEngine {
 
     await this.dispose();
     await clearOwnedSessionSnapshot();
+  }
+
+  async clearCompletedSession(): Promise<void> {
+    // End may be clicked while the next post is being charged. Release that request first.
+    await this.pendingFocus;
+    if (this.getPhase() === "completed") await clearOwnedSessionSnapshot();
   }
 
   async dispose(): Promise<void> {
@@ -314,7 +342,14 @@ export class DeckEngine {
       ? feedItems.find((handle) => handle.element === this.focusedHandle?.element && handle.id === this.focusedHandle.id) ??
         feedItems.find((handle) => handle.id === this.focusedHandle?.id) ?? null
       : null;
+    const { items, index, reviewing } = this.navigationItems(feedItems);
+    const key = focusedHandle && this.getProgressKey(focusedHandle);
     return {
+      navigation: {
+        position: key ? this.state.snapshot.stats.viewedPostIds.indexOf(key) + 1 : 0,
+        canPrevious: index > 0 || (reviewing && index < 0 && items.length > 0),
+        canNext: !reviewing || (index >= 0 && index < items.length - 1)
+      },
       snapshot: this.cloneSnapshot(this.state.snapshot),
       focusedHandle,
       focusedMeta: focusedHandle ? this.adapter.getPostMeta(focusedHandle) : null,
@@ -331,22 +366,41 @@ export class DeckEngine {
     return this.move(-1);
   }
 
+  private canReview(): boolean {
+    return this.getPhase() === "completed" || this.getPauseReason() === "limit";
+  }
+
+  private navigationItems(feed: PostHandle[]) {
+    const reviewing = this.canReview();
+    const seen = reviewing ? new Set(this.getPresentedProgressKeys()) : null;
+    const items = feed.filter(item => {
+      const key = this.getProgressKey(item);
+      return key && (!seen || seen.has(key) || seen.has(item.id));
+    });
+    const currentId = this.getFocusedPostId();
+    let index = items.findIndex(item => item.id === currentId && item.element === this.focusedHandle?.element);
+    if (index < 0) index = items.findIndex(item => item.id === currentId);
+    return { items, index, reviewing };
+  }
+
   private async move(direction: 1 | -1): Promise<boolean> {
-    if (this.state?.snapshot.phase !== "active") return false;
-
-    const items = this.adapter.getFeedItems().filter((item) => this.getProgressKey(item));
-    if (!items.length) return false;
-
-    const currentId = this.state.snapshot.focusedPostId;
-    let index = items.findIndex((item) => item.id === currentId && item.element === this.focusedHandle?.element);
-    // X may remount the focused card while keeping the same post at this position.
-    if (index < 0) index = items.findIndex((item) => item.id === currentId);
-    const target = items[index + direction];
+    if (!this.state || this.callbacks.canCountProgress?.() === false) return false;
+    const { items, index, reviewing } = this.navigationItems(this.adapter.getFeedItems());
+    if (!items.length || (!reviewing && this.getPhase() !== "active")) return false;
+    const target = items[reviewing && index < 0 && direction === -1 ? items.length - 1 : index + direction];
     if (!target) {
-      if (direction === 1) this.adapter.triggerLazyLoad?.(items[items.length - 1]);
+      if (!reviewing && direction === 1) this.adapter.triggerLazyLoad?.(items[items.length - 1]);
       return false;
     }
-    return this.applyFocusedHandle(target, "navigate");
+    if (!reviewing) return this.applyFocusedHandle(target, "navigate");
+
+    // Moving inside a finished session must never reserve a view or recreate its saved session.
+    this.focusedHandle = target;
+    this.state.snapshot.focusedPostId = target.id;
+    this.adapter.focusItem(target);
+    this.feedScrollOffsets = this.getFeedScrollOffsets();
+    this.emit();
+    return true;
   }
 
   private getProgressKey(handle: PostHandle): string | null {
@@ -383,6 +437,10 @@ export class DeckEngine {
     return this.applyFocusedHandle(target, selection);
   }
 
+  get waitingForFirstView(): boolean {
+    return this.firstViewRetryId !== null && !this.focusedHandle;
+  }
+
   private retryFirstView(selection: ViewportSelection): void {
     if (this.firstViewRetryId !== null) return;
     this.callbacks.onWaitingForDailySlot?.();
@@ -399,7 +457,7 @@ export class DeckEngine {
   }
 
   async runAction(action: AdapterAction, userGesture = false): Promise<ActionResult> {
-    if (!this.state || this.state.snapshot.phase !== "active") {
+    if (!this.state || (this.getPhase() !== "active" && !this.canReview())) {
       return { ok: false, message: "Start or resume a session first." };
     }
 
@@ -416,9 +474,9 @@ export class DeckEngine {
     const generation = this.generation;
     const permalink = this.adapter.getPermalink?.(focused);
     const isCurrent = () => this.state === actionState && this.generation === generation &&
-      actionState.snapshot.phase === "active" && focused.element.isConnected &&
-      this.callbacks.canCountProgress?.() !== false &&
-      this.adapter.getFeedItems().some((handle) => handle.element === focused.element && handle.id === focused.id) &&
+      (actionState.snapshot.phase === "active" || this.canReview()) && focused.element.isConnected &&
+      this.focusedHandle?.id === focused.id && this.callbacks.canCountProgress?.() !== false &&
+      this.getViewState()?.focusedHandle?.element === focused.element &&
       this.adapter.getPermalink?.(focused) === permalink;
 
     try {
@@ -454,7 +512,7 @@ export class DeckEngine {
     }
 
     if (action === "bookmark") {
-      return this.adapter.bookmark(handle);
+      return this.adapter.bookmark(handle, isCurrent);
     }
 
     return { ok: false, message: "Unsupported action." };
@@ -553,7 +611,8 @@ export class DeckEngine {
         state.snapshot.stats.viewedCount = state.viewedIdSet.size;
         this.callbacks.onDailyUsageUpdated?.(this.dailyUsage);
       }
-      if (selection === "navigate") {
+      // Browsers restore scroll positions, sometimes leaving just a sliver of the first card visible.
+      if (selection === "navigate" || selection === "first") {
         this.adapter.focusItem(handle);
         // Ignore the scroll event produced by centering this explicit selection.
         this.feedScrollOffsets = this.getFeedScrollOffsets();
@@ -637,6 +696,8 @@ export class DeckEngine {
       return;
     }
 
+    this.generation += 1;
+    this.teardown();
     this.state.snapshot.phase = transitionSessionPhase(this.state.snapshot.phase, { type: "complete" });
     this.state.snapshot.pauseReason = "limit";
     this.state.snapshot.updatedAt = Date.now();
@@ -647,7 +708,6 @@ export class DeckEngine {
       durationMs: Math.max(0, Date.now() - this.state.snapshot.startedAt)
     };
     this.callbacks.onComplete?.(summary);
-    this.persistSoon();
     this.emit();
   }
 
@@ -753,7 +813,7 @@ export class DeckEngine {
   }
 
   private persistSoon(): void {
-    if (!this.state) {
+    if (!this.state || this.getPhase() === "completed") {
       return;
     }
 

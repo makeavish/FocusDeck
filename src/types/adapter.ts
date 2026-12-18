@@ -70,7 +70,8 @@ export interface Adapter {
   getPostMeta(handle: PostHandle): PostMeta | null;
   getPermalink?(handle: PostHandle): string | null;
   notInterested(handle: PostHandle, isCurrent?: () => boolean): ActionResult | Promise<ActionResult>;
-  bookmark(handle: PostHandle): ActionResult | Promise<ActionResult>;
+  isBookmarked?(handle: PostHandle): boolean;
+  bookmark(handle: PostHandle, isCurrent?: () => boolean): ActionResult | Promise<ActionResult>;
   openOriginal?(handle: PostHandle): ActionResult | Promise<ActionResult>;
   observeFeedChanges?(onChange: () => void): () => void;
   triggerLazyLoad?(handle?: PostHandle): void;

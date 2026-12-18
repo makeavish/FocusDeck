@@ -195,23 +195,36 @@ describe("X promoted frames", () => {
 });
 
 describe("X frame actions", () => {
-  it("saves with the post's own bookmark toggle", () => {
+  it("saves with the post's own bookmark toggle", async () => {
     renderFeed(post({ status: "1" }));
     const toggle = frame("1").querySelector<HTMLElement>("[data-engagement-action='bookmark'] button")!;
     const click = vi.spyOn(toggle, "click");
 
-    expect(adapter.bookmark({ id: "x-status-1", element: frame("1") })).toMatchObject({ ok: true, message: "Post bookmarked." });
+    toggle.addEventListener("click", () => toggle.setAttribute("aria-pressed", "true"));
+    expect(await adapter.bookmark({ id: "x-status-1", element: frame("1") })).toMatchObject({ ok: true, message: "Bookmarked on X." });
     expect(click).toHaveBeenCalledTimes(1);
   });
 
-  it("leaves an already saved post alone, whatever its label says", () => {
+  it("leaves an already saved post alone, whatever its label says", async () => {
     renderFeed(post({ status: "2", bookmarked: true }));
     const toggle = frame("2").querySelector<HTMLElement>("[data-engagement-action='bookmark'] button")!;
     toggle.setAttribute("aria-label", "Guardado");
     const click = vi.spyOn(toggle, "click");
 
-    expect(adapter.bookmark({ id: "x-status-2", element: frame("2") })).toEqual({ ok: true, message: "Post already bookmarked." });
+    expect(await adapter.bookmark({ id: "x-status-2", element: frame("2") })).toEqual({ ok: true, message: "Already bookmarked on X." });
     expect(click).not.toHaveBeenCalled();
+  });
+
+  it("does not report a bookmark when X never confirms the click", async () => {
+    vi.useFakeTimers();
+    try {
+      renderFeed(post({ status: "2" }));
+      const result = adapter.bookmark({ id: "x-status-2", element: frame("2") });
+      await vi.advanceTimersByTimeAsync(1300);
+      expect(await result).toMatchObject({ ok: false });
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it("hides a post through its header menu, not the Repost or Share menus", async () => {

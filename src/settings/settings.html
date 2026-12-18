@@ -8,117 +8,82 @@
     <link rel="stylesheet" href="./settings.css" />
   </head>
   <body>
-    <div class="page">
-      <header class="masthead">
-        <svg class="brand-icon" viewBox="0 0 16 16" width="40" height="40" aria-hidden="true">
-          <rect width="16" height="16" rx="3.5" fill="#3346d3" />
-          <rect x="5" y="3" width="8" height="7" rx="1.5" fill="#ffffff" fill-opacity="0.5" />
-          <rect x="3" y="6" width="8" height="7" rx="1.5" fill="#ffffff" />
-          <rect x="5" y="8" width="4" height="1" rx="0.5" fill="#3346d3" />
-          <rect x="5" y="10" width="2.5" height="1" rx="0.5" fill="#3346d3" />
-        </svg>
-        <div>
-          <h1>FocusDeck</h1>
-          <p>Settings for X. Everything stays on this device.</p>
-        </div>
-      </header>
-
-      <main class="sections">
-        <section class="section" aria-labelledby="limitHeading">
-          <h2 id="limitHeading">Daily limit</h2>
-          <div class="group limit-group">
+    <main>
+      <header><strong class="brand">FocusDeck</strong></header>
+      <h1>Settings</h1>
+      <fieldset id="settings" disabled>
+        <legend hidden>FocusDeck settings</legend>
+        <section aria-label="Daily reading">
+          <div class="summary">
+            <strong id="usageSummary">Loading…</strong>
+            <span>Resets at midnight</span>
+          </div>
+          <progress id="meter" aria-label="Daily posts seen" value="0" max="100"></progress>
+          <form id="daily" novalidate>
+            <label class="setting">
+              <strong>Daily limit</strong>
+              <input id="limited" type="checkbox" role="switch" />
+            </label>
             <div class="limit">
-              <label class="limit-field">
-                <input id="sharedDailyLimit" type="number" min="0" step="1" value="100" inputmode="numeric" aria-describedby="limitHint" />
-                <span>posts a day</span>
+              <label id="amount">
+                <input id="sharedDailyLimit" type="text" inputmode="numeric" autocomplete="off" aria-label="Posts a day" aria-describedby="limitNote" />
+                posts a day
               </label>
-              <p id="limitHint" class="hint">Counts across all sessions and resets at midnight. Set to 0 for no limit.</p>
-            </div>
-            <div class="usage">
-              <div class="meter" aria-hidden="true"><span id="usageMeter"></span></div>
-              <div class="usage-row">
-                <p id="usageSummary">Loading today's count…</p>
-                <button id="clearDailyUsage" type="button" class="btn btn-quiet btn-small">Reset today's count</button>
+              <span id="turnOff" hidden>Turn off the limit for all tabs?</span>
+              <div id="changes" hidden>
+                <button id="cancel" class="secondary" type="button">Cancel</button>
+                <button id="applyChanges" class="primary" type="submit">Apply</button>
               </div>
             </div>
-          </div>
+            <p id="limitNote" role="status"></p>
+          </form>
         </section>
 
-        <section class="section" aria-labelledby="feedHeading">
-          <h2 id="feedHeading">Feed</h2>
-          <div class="group">
-            <label class="row" for="hideDistractingElements">
-              <span class="row-copy">
-                <strong>Hide distractions</strong>
-                <small>Hides the right sidebar (Search stays) and Explore, Follow, and Premium in the left menu.</small>
-              </span>
-              <span class="switch">
-                <input id="hideDistractingElements" type="checkbox" role="switch" />
-                <span class="switch-track" aria-hidden="true"></span>
-              </span>
-            </label>
-            <label class="row" for="bypassFollowingFeed">
-              <span class="row-copy">
-                <strong>Let Following scroll freely</strong>
-                <small>The Following tab skips sessions and doesn't count toward your limits.</small>
-              </span>
-              <span class="switch">
-                <input id="bypassFollowingFeed" type="checkbox" role="switch" />
-                <span class="switch-track" aria-hidden="true"></span>
-              </span>
-            </label>
-          </div>
-        </section>
-
-        <section class="section" aria-labelledby="appearanceHeading">
-          <h2 id="appearanceHeading">Appearance</h2>
-          <div class="group">
-            <div class="row">
-              <span class="row-copy">
-                <strong id="themeLabel">Theme</strong>
-                <small>For FocusDeck's panels on X and this page.</small>
-              </span>
-              <div class="segmented" role="radiogroup" aria-labelledby="themeLabel">
-                <label>
-                  <input type="radio" name="themeMode" value="system" checked />
-                  <span>System</span>
-                </label>
-                <label>
-                  <input type="radio" name="themeMode" value="light" />
-                  <span>Light</span>
-                </label>
-                <label>
-                  <input type="radio" name="themeMode" value="dark" />
-                  <span>Dark</span>
-                </label>
-              </div>
+        <section aria-label="Preferences">
+          <label class="setting">
+            <span><strong>Hide distractions</strong><small>Hide Explore, Follow, Premium and the sidebar. Keep Search.</small></span>
+            <input id="hideDistractingElements" type="checkbox" role="switch" />
+          </label>
+          <label class="setting">
+            <span><strong>Let Following scroll freely</strong><small>Skip sessions and daily counting on Following.</small></span>
+            <input id="bypassFollowingFeed" type="checkbox" role="switch" />
+          </label>
+          <div class="setting appearance">
+            <strong id="appearance">Appearance</strong>
+            <div class="themes" role="radiogroup" aria-labelledby="appearance">
+              <label><input type="radio" name="theme" value="system" /><span>System</span></label>
+              <label><input type="radio" name="theme" value="light" /><span>Light</span></label>
+              <label><input type="radio" name="theme" value="dark" /><span>Dark</span></label>
             </div>
           </div>
         </section>
 
-        <section class="section" aria-labelledby="dataHeading">
-          <h2 id="dataHeading">Session data</h2>
-          <div class="group">
-            <div class="row">
-              <span class="row-copy">
-                <strong>Clear unfinished session</strong>
-                <small>Use this if a tab closed mid-session and you'd rather start fresh than resume.</small>
-              </span>
-              <button id="clearSnapshot" type="button" class="btn btn-quiet btn-small">Clear</button>
-            </div>
+        <details id="localData">
+          <summary>Local data</summary>
+          <div class="setting">
+            <span><strong>Today’s count</strong><small id="seen"></small></span>
+            <button id="clearDailyUsage" type="button">Reset count</button>
           </div>
-        </section>
-      </main>
+          <div class="setting">
+            <span><strong>Unfinished sessions</strong><small id="unfinished">Checking closed tabs…</small></span>
+            <button id="clearSnapshot" type="button" disabled>Forget…</button>
+          </div>
+          <div class="setting">
+            <span><strong>Preferences</strong><small>Restore the default limit, feed and appearance.</small></span>
+            <button id="resetDefaults" type="button">Restore defaults</button>
+          </div>
+        </details>
+      </fieldset>
+      <p id="status" role="status">Preferences and counts stay in this browser.</p>
+      <button id="retry" type="button" hidden>Retry</button>
+    </main>
 
-      <footer class="savebar">
-        <p id="status" class="status" role="status" aria-live="polite">No unsaved changes</p>
-        <div class="savebar-actions">
-          <button id="resetDefaults" type="button" class="btn btn-quiet">Reset to defaults</button>
-          <button id="applyChanges" type="button" class="btn btn-primary">Save changes</button>
-        </div>
-      </footer>
-    </div>
-
+    <dialog id="confirm" aria-labelledby="question" aria-describedby="consequence">
+      <h2 id="question"></h2>
+      <p id="consequence"></p>
+      <button class="secondary" type="button" autofocus>Cancel</button>
+      <button class="primary" type="button"></button>
+    </dialog>
     <script type="module" src="./settings.ts"></script>
   </body>
 </html>

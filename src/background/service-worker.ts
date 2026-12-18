@@ -1,4 +1,4 @@
-import { claimSession, clearAllSessions, clearOwnedSession, saveSession, updateView, resetDailyUsage, invalidateSessionOwner } from "./session-store";
+import { claimSession, closedSessions, clearOwnedSession, saveSession, updateView, resetDailyUsage, invalidateSessionOwner } from "./session-store";
 import { DEFAULT_SESSION_CONFIG } from "@/shared/constants";
 import { browserApi } from "@/shared/browser-polyfill";
 import {
@@ -6,6 +6,7 @@ import {
   getDailyUsage,
   getSessionConfig,
   getSiteSettings,
+  restorePreferences,
   setDailyLimits,
   updateSiteSettings,
   updateSessionConfig
@@ -138,7 +139,7 @@ browserApi.runtime.onMessage.addListener((rawMessage: unknown, sender: { tab?: {
       if (message.type === "focusdeck:save-session") {
         return { ok: true, data: await saveSession(tabId, message.ownerToken, message.snapshot) };
       } else {
-        await clearOwnedSession(tabId, message.ownerToken);
+        await clearOwnedSession(tabId, message.ownerToken, message.endSessionId);
       }
       return { ok: true };
     }).catch((error: unknown) => ({ ok: false, error: error instanceof Error ? error.message : "Failed to save session." }));
@@ -154,7 +155,7 @@ browserApi.runtime.onMessage.addListener((rawMessage: unknown, sender: { tab?: {
   }
 
   if (message.type === "focusdeck:set-config") {
-    return updateSessionConfig(message.payload)
+    return serializeStorage(() => updateSessionConfig(message.payload))
       .then((config) => ({ ok: true, data: config }))
       .catch((error: unknown) => ({
         ok: false,
@@ -171,13 +172,14 @@ browserApi.runtime.onMessage.addListener((rawMessage: unknown, sender: { tab?: {
       }));
   }
 
-  if (message.type === "focusdeck:set-daily-limits") {
-    return serializeStorage(() => setDailyLimits(message.payload))
-      .then((limits) => ({ ok: true, data: limits }))
-      .catch((error: unknown) => ({
-        ok: false,
-        error: error instanceof Error ? error.message : "Failed to save daily limits."
-      }));
+  if (message.type === "focusdeck:set-global-limit") {
+    return serializeStorage(async () => {
+      const limits = await getDailyLimits();
+      if (limits.global.maxPosts !== message.previous) throw new Error("Daily limit changed in another tab. Review it and try again.");
+      if (!Number.isSafeInteger(message.maxPosts) || message.maxPosts < 0) throw new Error("Invalid daily limit.");
+      return setDailyLimits({ ...limits, global: { maxPosts: message.maxPosts } });
+    }).then(data => ({ ok: true, data }))
+      .catch((error: Error) => ({ ok: false, error: error.message }));
   }
 
   if (message.type === "focusdeck:get-daily-usage") {
@@ -199,7 +201,7 @@ browserApi.runtime.onMessage.addListener((rawMessage: unknown, sender: { tab?: {
   }
 
   if (message.type === "focusdeck:set-site-settings") {
-    return updateSiteSettings(message.siteId, message.payload)
+    return serializeStorage(() => updateSiteSettings(message.siteId, message.payload))
       .then((settings) => ({ ok: true, data: settings }))
       .catch((error: unknown) => ({
         ok: false,
@@ -208,7 +210,15 @@ browserApi.runtime.onMessage.addListener((rawMessage: unknown, sender: { tab?: {
   }
 
   if (message.type === "focusdeck:clear-daily-usage") {
-    return serializeStorage(resetDailyUsage)
+    return serializeStorage(async () => {
+      if (message.expected) {
+        const usage = await getDailyUsage();
+        if (usage.dateKey !== message.expected.dateKey || usage.global.postsViewed !== message.expected.postsViewed) {
+          throw new Error("Today’s count changed. Review it and try again.");
+        }
+      }
+      return resetDailyUsage();
+    })
       .then((usage) => ({ ok: true, data: usage }))
       .catch((error: unknown) => ({
         ok: false,
@@ -216,13 +226,16 @@ browserApi.runtime.onMessage.addListener((rawMessage: unknown, sender: { tab?: {
       }));
   }
 
-  if (message.type === "focusdeck:clear-session-snapshot") {
-    return serializeStorage(clearAllSessions)
+  if (message.type === "focusdeck:restore-preferences") {
+    return serializeStorage(restorePreferences)
       .then(() => ({ ok: true }))
-      .catch((error: unknown) => ({
-        ok: false,
-        error: error instanceof Error ? error.message : "Failed to clear session snapshot."
-      }));
+      .catch((error: Error) => ({ ok: false, error: error.message }));
+  }
+
+  if (message.type === "focusdeck:get-closed-sessions" || message.type === "focusdeck:forget-sessions") {
+    return serializeStorage(() => closedSessions(message.type === "focusdeck:forget-sessions" ? message.sessionIds : undefined))
+      .then(data => ({ ok: true, data }))
+      .catch((error: Error) => ({ ok: false, error: error.message }));
   }
 
   if (message.type === "focusdeck:open-settings") {

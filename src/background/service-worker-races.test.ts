@@ -196,7 +196,7 @@ describe("worker view transactions and recoverable session ownership", () => {
   it("rechecks limit edits at commit and allows new requests after reset", async () => {
     await open(); const request = view();
     await send({ type: "focusdeck:reserve-view", ...request }, 1);
-    await send({ type: "focusdeck:set-daily-limits", payload: { global: { maxPosts: 1 }, perSite: {} } });
+    await send({ type: "focusdeck:set-global-limit", previous: 100, maxPosts: 1 });
     await storage.setDailyUsage({ dateKey: localDateKey(), global: { postsViewed: 1 }, perSite: {} });
     expect((await send<DailyViewResult>({ type: "focusdeck:commit-view", ...request }, 1)).data?.allowed).toBe(false);
     await send({ type: "focusdeck:clear-daily-usage" });
@@ -250,7 +250,7 @@ describe("worker view transactions and recoverable session ownership", () => {
     await send({ type: "focusdeck:claim-session", siteId: "x", ownerToken: "a" }, 1);
     await send({ type: "focusdeck:save-session", ownerToken: "a", snapshot }, 1);
     mocks.tabs = [{ id: 2 }];
-    expect((await send({ type: "focusdeck:claim-session", siteId: "x", ownerToken: "b" }, 2)).data).toEqual(snapshot);
+    expect((await send({ type: "focusdeck:claim-session", siteId: "x", ownerToken: "b" }, 2)).data).toEqual({ ...snapshot, requiresResume: true });
     expect((await send({ type: "focusdeck:save-session", ownerToken: "a", snapshot }, 1)).ok).toBe(false);
     await send({ type: "focusdeck:claim-session", siteId: "x", ownerToken: "new" }, 2);
     await send({ type: "focusdeck:clear-owned-session", ownerToken: "b" }, 2);
@@ -309,7 +309,7 @@ describe("worker view transactions and recoverable session ownership", () => {
     expect((await send({ type: "focusdeck:claim-session", siteId: "x", ownerToken: "a" }, 1)).ok).toBe(false);
     expect(mocks.store[STORAGE_KEYS.sessionSnapshot]).toEqual(snapshot);
     await restart();
-    expect((await send({ type: "focusdeck:claim-session", siteId: "x", ownerToken: "a" }, 1)).data).toEqual(snapshot);
+    expect((await send({ type: "focusdeck:claim-session", siteId: "x", ownerToken: "a" }, 1)).data).toEqual({ ...snapshot, requiresResume: true });
   });
 
   it("does not duplicate migration after interruption before source deletion", async () => {
@@ -318,16 +318,64 @@ describe("worker view transactions and recoverable session ownership", () => {
     await send({ type: "focusdeck:claim-session", siteId: "x", ownerToken: "a" }, 1);
     expect(mocks.store[STORAGE_KEYS.sessionMigration]).toBe(true);
     await restart();
-    expect((await send({ type: "focusdeck:claim-session", siteId: "x", ownerToken: "a" }, 1)).data).toEqual(snapshot);
+    expect((await send({ type: "focusdeck:claim-session", siteId: "x", ownerToken: "a" }, 1)).data).toEqual({ ...snapshot, requiresResume: true });
     expect(Object.keys(mocks.store[STORAGE_KEYS.sessionSnapshots] as object)).toEqual([snapshot.sessionId]);
     expect(mocks.store[STORAGE_KEYS.sessionSnapshot]).toBeUndefined();
   });
 
-  it("keeps Settings clear effective", async () => {
-    await open(); await record();
-    await send({ type: "focusdeck:clear-session-snapshot" });
-    expect((await send({ type: "focusdeck:claim-session", siteId: "x", ownerToken: "owner-1" }, 1)).data).toBeNull();
+  it("only forgets the confirmed closed sessions, retaining open tabs and daily usage", async () => {
+    await open(1); await record(1);
+    await open(2); await record(2);
+    mocks.tabs = [{ id: 2 }];
+    const preview = await send<string[]>({ type: "focusdeck:get-closed-sessions" });
+    expect(preview.data).toEqual(["session-1"]);
+    mocks.tabs = [];
+    expect((await send({ type: "focusdeck:forget-sessions", sessionIds: preview.data! })).ok).toBe(true);
+    expect(Object.keys(mocks.store[STORAGE_KEYS.sessionSnapshots] as object)).toEqual(["session-2"]);
+    expect((await usage()).global.postsViewed).toBe(2);
   });
+
+  it("refuses stale confirmations after a session is reopened, including during a reload", async () => {
+    await open(); await record();
+    mocks.tabs = [{ id: 2 }];
+    const preview = await send<string[]>({ type: "focusdeck:get-closed-sessions" });
+    await send({ type: "focusdeck:claim-session", siteId: "x", ownerToken: "new" }, 2);
+    mocks.tabUpdated?.(2, { status: "loading" });
+    expect((await send({ type: "focusdeck:forget-sessions", sessionIds: preview.data! })).ok).toBe(false);
+    const reload = await send({ type: "focusdeck:claim-session", siteId: "x", ownerToken: "reload" }, 2);
+    expect(reload.data).toMatchObject({ sessionId: "session-1" });
+    expect(reload.data).not.toHaveProperty("requiresResume");
+  });
+
+  it("keeps an unshown post until its owner explicitly ends that session, without refunding the view", async () => {
+    await open();
+    const request = view();
+    await send({ type: "focusdeck:reserve-view", ...request }, 1);
+    await send({ type: "focusdeck:commit-view", ...request }, 1);
+    mocks.tabs = [{ id: 2 }];
+    expect((await send({ type: "focusdeck:get-closed-sessions" })).data).toEqual([]);
+    expect((await send({ type: "focusdeck:forget-sessions", sessionIds: ["session-1"] })).ok).toBe(false);
+    const claim = await send<SessionSnapshot>({ type: "focusdeck:claim-session", siteId: "x", ownerToken: "recover" }, 2);
+    expect(claim.data?.pendingPresentations).toEqual([{ progressKey: "a", postId: "x-status-a" }]);
+    const end = { type: "focusdeck:clear-owned-session", ownerToken: "recover" } as const;
+    expect((await send({ ...end, endSessionId: "other" }, 2)).ok).toBe(false);
+    mocks.tabUpdated?.(2, { status: "loading", url: "https://x.com/home?ref=feed" });
+    expect((await send({ ...end, endSessionId: claim.data?.sessionId }, 2)).ok).toBe(true);
+    expect((await send({ type: "focusdeck:claim-session", siteId: "x", ownerToken: "reopen" }, 1)).data).toBeNull();
+    expect((await usage()).global.postsViewed).toBe(1);
+  });
+
+  it("applies a daily edit only against the saved value and preserves per-site rules", async () => {
+    const perSite = { x: { maxPosts: 20 } };
+    mocks.store[STORAGE_KEYS.dailyLimits] = { global: { maxPosts: 120 }, perSite };
+    expect((await send({ type: "focusdeck:set-global-limit", previous: 100, maxPosts: 0 })).ok).toBe(false);
+    const result = await send({ type: "focusdeck:set-global-limit", previous: 120, maxPosts: 150 });
+    expect(result.data).toEqual({ global: { maxPosts: 150 }, perSite });
+    await open(); await record();
+    expect((await send({ type: "focusdeck:clear-daily-usage", expected: { dateKey: localDateKey(), postsViewed: 0 } })).ok).toBe(false);
+    expect((await usage()).global.postsViewed).toBe(1);
+  });
+
   it.each(["navigation", "discard"] as const)("reclaims a disappeared document's allowance without deleting its snapshot (%s)", async (reason) => {
     await open(1); await open(2);
     mocks.store[STORAGE_KEYS.dailyLimits] = { global: { maxPosts: 1 }, perSite: {} };
@@ -426,7 +474,8 @@ describe("worker view transactions and recoverable session ownership", () => {
     const request = { ...view(1, "b"), ownerToken: "adopted" };
     await send({ type: "focusdeck:reserve-view", ...request }, 2);
     expect((await send({ type: "focusdeck:claim-session", siteId: "x", ownerToken: "owner-1", sessionId: "session-1" }, 1)).data).toBeNull();
-    // More updates from the old tab must not delete the adopter's reservation.
+    // End dismisses the old tab's recovery without deleting the new owner's reservation.
+    expect((await send({ type: "focusdeck:clear-owned-session", ownerToken: "owner-1", endSessionId: "session-1" }, 1)).ok).toBe(true);
     mocks.tabUpdated?.(1, { status: "loading" });
     expect((await send<DailyViewResult>({ type: "focusdeck:commit-view", ...request }, 2)).data?.allowed).toBe(true);
     expect((await send({ type: "focusdeck:commit-view", ...view() }, 1)).ok).toBe(false);

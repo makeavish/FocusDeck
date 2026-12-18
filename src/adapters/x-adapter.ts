@@ -1081,7 +1081,7 @@ export class XAdapter implements Adapter {
   focusItem(handle: PostHandle): void {
     handle.element.scrollIntoView({
       behavior: "instant",
-      block: "center",
+      block: handle.element.getBoundingClientRect().height > window.innerHeight - 200 ? "start" : "center",
       inline: "nearest"
     });
   }
@@ -1137,6 +1137,9 @@ export class XAdapter implements Adapter {
     const permalink = this.getPermalink(handle);
     const canExecute = () => isCurrent() && handle.element.isConnected && this.getPermalink(handle) === permalink;
     if (!canExecute()) return { ok: false, message: "Post or session changed. Try again." };
+    if (findMenuItem(/Not interested/i, /Show fewer/i, /This post isn't relevant/i)) {
+      return { ok: false, message: "Close the open post menu and try again." };
+    }
     caretButton.click();
 
     const target = await waitForMenuItem();
@@ -1156,7 +1159,7 @@ export class XAdapter implements Adapter {
     };
   }
 
-  bookmark(handle: PostHandle): ActionResult {
+  private bookmarkControl(handle: PostHandle) {
     const buttons = getScopedElements<HTMLElement>(handle.element, "button", handle.element)
       .filter((button) => !isInsideSecondary(handle.element, button));
     // The frame's bookmark control is a toggle whose pressed state, not its label, says the post is saved.
@@ -1164,32 +1167,29 @@ export class XAdapter implements Adapter {
     const isRemoval = (button: HTMLElement) => /^(removeBookmark|unbookmark)$/i.test(button.dataset.testid ?? "") ||
       /remove.*bookmark|unbookmark/i.test(button.getAttribute("aria-label") ?? "") ||
       (isToggle(button) && button.getAttribute("aria-pressed") === "true");
-    if (buttons.some(isRemoval)) {
-      return { ok: true, message: "Post already bookmarked." };
+    const saved = buttons.some(isRemoval);
+    const button = buttons.find(button => button.dataset.testid === "bookmark") ??
+      buttons.find(isToggle) ?? buttons.find(button => /bookmark/i.test(button.getAttribute("aria-label") ?? ""));
+    return { saved, button };
+  }
+
+  isBookmarked(handle: PostHandle): boolean {
+    return this.bookmarkControl(handle).saved;
+  }
+
+  async bookmark(handle: PostHandle, isCurrent: () => boolean = () => true): Promise<ActionResult> {
+    const { saved, button } = this.bookmarkControl(handle);
+    if (saved) return { ok: true, message: "Already bookmarked on X." };
+    if (!button) return { ok: false, message: "Couldn’t find Bookmark on this post." };
+    if (!isCurrent()) return { ok: false, message: "The post changed." };
+    button.click();
+    // X may replace the button. Re-read the post's own control, never a quoted post's toggle.
+    for (let attempt = 0; attempt <= 12; attempt++) {
+      if (attempt) await new Promise(resolve => window.setTimeout(resolve, 100));
+      if (!isCurrent()) return { ok: false, message: "The post changed." };
+      if (this.isBookmarked(handle)) return { ok: true, message: "Bookmarked on X." };
     }
-    const bookmarkButton =
-      buttons.find((button) => button.dataset.testid === "bookmark") ??
-      buttons.find(isToggle) ??
-      buttons.find((button) => !isRemoval(button) && /bookmark/i.test(button.getAttribute("aria-label") ?? ""));
-
-    if (!bookmarkButton) {
-      return { ok: false, message: this.assistMissingBookmark(handle) };
-    }
-
-    bookmarkButton.click();
-
-    return {
-      ok: true,
-      message: "Post bookmarked.",
-      undo: () => {
-        const undoButton =
-          handle.element.querySelector<HTMLElement>("button[data-testid='removeBookmark']") ??
-          handle.element.querySelector<HTMLElement>("button[data-testid='unbookmark']") ??
-          handle.element.querySelector<HTMLElement>("button[aria-label*='Remove Bookmark']");
-
-        undoButton?.click();
-      }
-    };
+    return { ok: false, message: "X didn’t confirm the bookmark." };
   }
 
   openDetails(handle: PostHandle): ActionResult {
@@ -1273,20 +1273,6 @@ export class XAdapter implements Adapter {
       window.setTimeout(() => {
         fallback.style.removeProperty("outline");
         fallback.style.removeProperty("outline-offset");
-      }, 1200);
-    }
-
-    return "Action not found—X UI changed.";
-  }
-
-  private assistMissingBookmark(handle: PostHandle): string {
-    const actionGroup = handle.element.querySelector<HTMLElement>("[role='group']");
-    if (actionGroup) {
-      actionGroup.style.outline = "2px solid #1a62d6";
-      actionGroup.style.outlineOffset = "2px";
-      window.setTimeout(() => {
-        actionGroup.style.removeProperty("outline");
-        actionGroup.style.removeProperty("outline-offset");
       }, 1200);
     }
 

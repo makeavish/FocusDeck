@@ -2,7 +2,7 @@ import { browserApi } from "@/shared/browser-polyfill";
 import { STORAGE_KEYS } from "@/shared/constants";
 import { getDailyLimits, getDailyUsage, normalizeSessionSnapshot } from "@/shared/storage";
 import { applyUsageDelta, isDailyLimitReached, localDateKey, normalizeUsageForDate } from "@/core/daily-counter";
-import type { DailyViewResult, RuntimeMessage } from "@/types/messages";
+import type { DailyViewResult, RuntimeMessage, SessionClaim } from "@/types/messages";
 import type { SessionSnapshot } from "@/types/session";
 
 const RESERVATION_TTL_MS = 30_000;
@@ -87,7 +87,7 @@ async function ownedSession(tabId: number, ownerToken: string, sessionId?: strin
   return { leases, lease, sessions, entry: lease.sessionId ? sessions[lease.sessionId] : undefined };
 }
 
-export async function claimSession(tabId: number, ownerToken: string, siteId: string, expectedSessionId?: string): Promise<SessionSnapshot | null> {
+export async function claimSession(tabId: number, ownerToken: string, siteId: string, expectedSessionId?: string): Promise<SessionClaim | null> {
   const sessions = await readSessions();
   const leases = await readLeases();
   const own = leases[tabId];
@@ -120,7 +120,10 @@ export async function claimSession(tabId: number, ownerToken: string, siteId: st
   }
   leases[tabId] = { ownerToken, sessionId: entry ? sessionId : null };
   await browserApi.storage.session.set({ [STORAGE_KEYS.sessionLeases]: leases });
-  return entry?.snapshot.adapterId === siteId ? entry.snapshot : null;
+  if (entry?.snapshot.adapterId !== siteId) return null;
+  return !expectedSessionId && own?.sessionId !== sessionId
+    ? { ...entry.snapshot, requiresResume: true }
+    : entry.snapshot;
 }
 
 export async function invalidateSessionOwner(tabId: number, provisional = false): Promise<void> {
@@ -237,21 +240,39 @@ export async function resetDailyUsage() {
   return usage;
 }
 
-export async function clearOwnedSession(tabId: number, ownerToken: string): Promise<void> {
+export async function clearOwnedSession(tabId: number, ownerToken: string, endSessionId?: string): Promise<void> {
   const leases = await readLeases();
-  if (leases[tabId]?.provisional || leases[tabId]?.ownerToken !== ownerToken) return;
+  const lease = leases[tabId];
+  if (!lease || lease.ownerToken !== ownerToken) return;
+  const { sessionId } = lease;
+  if (endSessionId && sessionId !== endSessionId) throw new Error("Session ownership changed.");
+  if (!sessionId) return;
+  // Chromium reports "loading" for pushState and replaceState too. The same document
+  // can still end its session unless another tab has taken it over.
+  if (lease.provisional && Object.values(leases).some(other => !other.provisional && other.sessionId === sessionId)) return;
   const sessions = await readSessions();
-  const sessionId = leases[tabId].sessionId;
-  if (sessionId) delete sessions[sessionId];
+  // Preserve an interrupted presentation unless the reader explicitly ends this recovery.
+  if (endSessionId || !sessions[sessionId]?.snapshot.pendingPresentations?.length) delete sessions[sessionId];
   await browserApi.storage.local.set({ [STORAGE_KEYS.sessionSnapshots]: sessions });
-  leases[tabId].sessionId = null;
+  lease.sessionId = null;
   await browserApi.storage.session.set({ [STORAGE_KEYS.sessionLeases]: leases });
 }
 
-export async function clearAllSessions(): Promise<void> {
-  const leases = await readLeases();
-  for (const lease of Object.values(leases)) lease.sessionId = null;
-  await browserApi.storage.local.set({ [STORAGE_KEYS.sessionSnapshots]: {}, [STORAGE_KEYS.sessionMigration]: true });
-  await browserApi.storage.session.set({ [STORAGE_KEYS.sessionLeases]: leases });
-  await browserApi.storage.local.remove(STORAGE_KEYS.sessionSnapshot);
+// The worker serializes both the preview and the confirmed operation with claims and view commits.
+// Recheck the exact IDs from the confirmation. Tabs can open or close while the dialog is up.
+export async function closedSessions(confirmed?: string[]): Promise<string[]> {
+  const sessions = await readSessions();
+  const live = new Set(Object.values(await readLeases()).map(lease => lease.sessionId));
+  const ids = Object.keys(sessions).filter(id => {
+    const { snapshot, views } = sessions[id];
+    return !live.has(id) && !snapshot.pendingPresentations?.length &&
+      !Object.values(views).some(view => !view.committed && isReservationLive(view));
+  });
+  if (!confirmed) return ids;
+
+  const eligible = new Set(ids);
+  if (!confirmed.every(id => eligible.has(id))) throw new Error("Sessions changed. Review the count and try again.");
+  for (const id of confirmed) delete sessions[id];
+  await browserApi.storage.local.set({ [STORAGE_KEYS.sessionSnapshots]: sessions });
+  return confirmed;
 }
