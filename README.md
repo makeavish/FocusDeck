@@ -21,10 +21,10 @@ See your X feed one post at a time. Choose how many posts you want, read them, a
 ## How it works
 
 - **Choose a session.** Pick 10, 20, 30 or a custom number of posts. The choices adjust to what’s left today. The feed stays covered while you choose. You can still open Chat, Notifications or the composer.
-- **Read one post at a time.** X displays the original post. Hover over the count below it or use Tab to reveal the controls. Touch devices show the controls all the time.
-- **Take a detour.** Open a thread or media and return to the same post. Replies and repeat visits within a session don’t count. If X no longer has that post, FocusDeck asks before showing a replacement.
+- **Read one post at a time.** The count below the post tracks how many different posts you’ve seen. Hover over it or use Tab to reveal the controls. Touch devices show the controls all the time.
+- **Take a detour.** Open a thread or media and return to the same post if it’s still loaded. Replies and repeat visits within a session don’t count.
 - **Finish when you’re ready.** Choose **End** or reach your target. You can still step through loaded posts you’ve seen. **Close tab** is a separate action.
-- **Come back later.** Reloading restores the session in that tab. A new tab offers to resume or end an unfinished session from a closed tab.
+- **Come back later.** Reloading restores your post when it’s available. If the feed has changed or you reopen a closed session, choose **Resume session** or **End session**. Resume goes straight to your last post or the first new one.
 
 ## Keyboard shortcuts
 
@@ -34,9 +34,9 @@ See your X feed one post at a time. Choose how many posts you want, read them, a
 | `K` / `↑` | Previous post |
 | `O` | Open the post in a background tab |
 | `S` | Bookmark on X |
-| `X` | Ask before sending “Not interested” to X |
+| `X` | Mark the post as “Not interested” on X |
 
-The **More actions** menu also has these post actions. FocusDeck checks the bookmark state on X and leaves existing bookmarks in place. Bookmark and feedback commands share a one-second rate limit.
+Hover over the count or use Tab to reveal **Open** and **Not interested**. Open uses a background tab. Not interested sends feedback immediately. Use X’s **Undo** to reverse it. **More actions** has Bookmark and Settings. Existing bookmarks stay in place. Bookmark and feedback commands share a one-second rate limit.
 
 ## Settings
 
@@ -51,6 +51,12 @@ Open Settings from the toolbar icon, the chooser’s gear or **More actions**.
 Preferences, session IDs and counts stay in your browser. FocusDeck has no analytics or account. Bookmark and feedback actions use X’s own controls.
 
 ## What's new
+
+### 1.1.1
+
+- Resume once to return to your last post or continue with a new one if X refreshed the feed.
+- Hover over the count or use Tab to reach Open and Not interested. The X shortcut also sends feedback directly. Use X’s Undo to reverse it.
+- One count and a short progress line show how many different posts you’ve seen, even when you go back.
 
 ### 1.1.0
 
@@ -122,8 +128,8 @@ Docs: [architecture](docs/architecture.md), [privacy policy](docs/privacy-policy
 - Check both X layouts with the unpacked Chrome and Firefox builds. Keep Chat, Notifications and the composer usable before starting and at the daily limit.
 - Clear Custom and type `3`. Check the button says **Read 3 posts**. Delay the timeline and verify the draft survives Retry.
 - Use the mouse, touch and keyboard to move between posts. Check long posts, zoom, a screen reader, reduced motion and dark mode. Only the focused post should be readable.
-- Open a thread and go back while X is still repainting. Replies must never count. Reload the tab, then try resuming from a closed tab with the last post missing.
-- Check the bookmark command on an already saved post. Cancel feedback with Escape and confirm X’s menu stays closed.
+- Open a thread and go back while X is still repainting. Replies must never count. Resume a closed session with the last post missing. One click should open a new post and count it once.
+- Check the bookmark command on an already saved post. Check that both the button and the X shortcut send feedback once and leave X’s Undo accessible.
 - End early, reach the target and hit the daily cap. Review seen posts without changing the count. Repeated Next must leave the tab open.
 - Race two tabs for the last view. Reset the count and check that completed sessions stay finished. Verify midnight and limit edits update open tabs.
 - Try a daily limit draft while changing appearance and Following. Cancel it and check the saved limit. Forget closed sessions and verify an open tab is unaffected.
@@ -147,7 +153,7 @@ npm run release:firefox
 **Outputs:**
 
 - `dist/firefox/manifest.json` and `dist/firefox/content.js`
-- `release/focusdeck-firefox-v1.1.0.zip` with `npm run pack:firefox`
-- `release/focusdeck-source-v1.1.0.zip` with `npm run pack:source` or `npm run pack`
+- `release/focusdeck-firefox-v1.1.1.zip` with `npm run pack:firefox`
+- `release/focusdeck-source-v1.1.1.zip` with `npm run pack:source` or `npm run pack`
 
 All source is human-readable (`.ts`, `.html`, `.css`). Minified files are generated only in `dist/` during the build.

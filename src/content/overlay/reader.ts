@@ -12,6 +12,15 @@ export class Reader {
   private readonly ending = element("span");
   private readonly rail = element("div", "rail");
   private readonly more = iconButton("more", "More actions", () => this.toggleMenu(this.menu.hidden));
+  private readonly open = button("Open", "post-action open", () => {
+    this.dismissMenu();
+    this.callbacks.onOpenPost();
+  });
+  private readonly feedback = button("Not interested", "post-action feedback", () => {
+    this.dismissMenu();
+    const target = this.view?.focusedHandle;
+    if (target) this.callbacks.onAction("notInterested", target);
+  });
   private readonly previous = iconButton("previous", "Previous post", () => this.callbacks.onPrevious());
   private readonly next = iconButton("next", "Next post", () => this.callbacks.onNext());
   private readonly count = element("span", "count");
@@ -19,7 +28,6 @@ export class Reader {
   private readonly mark = element("span", "mark");
   private readonly menu = element("div", "menu");
   private readonly allowance = element("div", "allowance");
-  private readonly dialog = element("dialog");
   private readonly bookmarkLabel = element("span", "", "Bookmark on X");
   private readonly bookmark = button("", "", () => this.callbacks.onAction("bookmark"));
   private readonly retry = button("Retry", "", () => this.callbacks.onAction("bookmark"));
@@ -29,56 +37,39 @@ export class Reader {
 
   constructor(private readonly callbacks: OverlayCallbacks) {
     this.root.setAttribute("aria-label", "FocusDeck session");
+    this.root.setAttribute("part", "reader");
     this.status.setAttribute("role", "status");
     this.result.setAttribute("aria-live", "polite");
     this.result.append(this.ending, button("Close tab", "", callbacks.onCloseTab));
     this.end.setAttribute("aria-label", "End session");
     this.previous.setAttribute("aria-keyshortcuts", "k ArrowUp");
     this.next.setAttribute("aria-keyshortcuts", "j ArrowDown");
+    this.open.prepend(icon("open"));
+    this.open.title = "Open in background (O)";
+    this.open.setAttribute("aria-keyshortcuts", "o");
+    this.feedback.prepend(icon("feedback"));
+    this.feedback.title = "Not interested (X)";
+    this.feedback.setAttribute("aria-keyshortcuts", "x");
     this.count.setAttribute("role", "status");
     this.count.setAttribute("aria-atomic", "true");
     this.count.tabIndex = -1;
-    this.rail.append(this.more, this.previous, this.count, this.next, this.end, this.mark);
+    this.rail.append(this.more, this.open, this.previous, this.count, this.next, this.feedback, this.end, this.mark, this.menu);
     this.menu.id = "reader-actions";
     this.menu.hidden = true;
     this.menu.setAttribute("role", "group");
     this.menu.setAttribute("aria-label", "Post and session options");
     this.more.setAttribute("aria-controls", this.menu.id);
     this.more.setAttribute("aria-expanded", "false");
-    const open = button("Open in background", "", callbacks.onOpenPost);
-    const feedback = button("Not interested", "", () => this.confirmFeedback());
     const settings = button("Settings", "", callbacks.onOpenSettings);
-    this.bookmark.append(this.bookmarkLabel);
-    const actions = [
-      [open, "open", "O"], [this.bookmark, "bookmark", "S"], [feedback, "feedback", "X"], [settings, "settings", ""]
-    ] as const;
-    for (const [control, name, key] of actions) {
-      control.prepend(icon(name));
-      if (key) {
-        const hint = element("kbd", "", key);
-        hint.setAttribute("aria-hidden", "true");
-        control.setAttribute("aria-keyshortcuts", key.toLowerCase());
-        control.append(hint);
-      }
-      control.addEventListener("click", () => this.toggleMenu(false));
-      this.menu.append(control);
-    }
-    this.menu.append(this.allowance);
-    const title = element("h2", "", "Tell X you’re not interested?");
-    const copy = element("p", "", "X may show fewer posts like this.");
-    title.id = "feedback-title";
-    copy.id = "feedback-copy";
-    this.dialog.setAttribute("aria-labelledby", title.id);
-    this.dialog.setAttribute("aria-describedby", copy.id);
-    const cancel = button("Cancel", "secondary", () => this.dialog.close());
-    cancel.autofocus = true;
-    const confirm = button("Not interested", "primary", () => {
-      const target = this.view?.focusedHandle;
-      this.dialog.close();
-      if (target) callbacks.onAction("notInterested", target);
-    });
-    this.dialog.append(title, copy, cancel, confirm);
-    this.root.append(this.status, this.result, this.rail, this.menu, this.dialog);
+    const hint = element("kbd", "", "S");
+    hint.setAttribute("aria-hidden", "true");
+    this.bookmark.setAttribute("aria-keyshortcuts", "s");
+    this.bookmark.append(icon("bookmark"), this.bookmarkLabel, hint);
+    settings.prepend(icon("settings"));
+    this.bookmark.addEventListener("click", () => this.toggleMenu(false));
+    settings.addEventListener("click", () => this.toggleMenu(false));
+    this.menu.append(this.bookmark, settings, this.allowance);
+    this.root.append(this.status, this.result, this.rail);
     this.root.addEventListener("keydown", event => {
       if (event.key === "Escape" && !this.menu.hidden) {
         event.preventDefault();
@@ -99,8 +90,8 @@ export class Reader {
       const saved = handle && this.callbacks.isBookmarked(handle);
       this.bookmark.disabled = Boolean(saved);
       this.bookmarkLabel.textContent = saved ? "Bookmarked on X" : "Bookmark on X";
-      this.menu.querySelector("button")?.focus({ preventScroll: true });
-    } else if (!this.dialog.open) this.more.focus({ preventScroll: true });
+      this.menu.querySelector<HTMLButtonElement>("button:enabled")?.focus({ preventScroll: true });
+    } else this.more.focus({ preventScroll: true });
   }
 
   dismissMenu(): void {
@@ -111,13 +102,7 @@ export class Reader {
   }
 
   get busy(): boolean {
-    return this.dialog.open || !this.menu.hidden;
-  }
-
-  confirmFeedback(): void {
-    if (!this.view?.focusedHandle || this.dialog.open) return;
-    this.toggleMenu(false);
-    this.dialog.showModal();
+    return !this.menu.hidden;
   }
 
   setAllowance(remaining: number | null): void {
@@ -143,7 +128,6 @@ export class Reader {
     const target = view?.focusedHandle;
     if (!view || this.view?.focusedHandle?.id !== target?.id || this.view?.focusedHandle?.element !== target?.element) {
       this.dismissMenu();
-      if (this.dialog.open) this.dialog.close();
       this.setNotice("");
     }
     this.view = view;
@@ -151,11 +135,10 @@ export class Reader {
     if (!view) return;
     const seen = view.snapshot.stats.viewedCount;
     const goal = view.snapshot.config.postLimit;
-    const { position, canPrevious, canNext } = view.navigation;
-    const reviewing = position > 0 && position < seen;
+    const { canPrevious, canNext } = view.navigation;
     const label = `${seen} of ${goal} seen`;
     this.note = [
-      !target ? "This post is no longer loaded." : reviewing ? `Viewing post ${position}` : "",
+      !target ? "This post is no longer loaded." : "",
       finish === "daily" ? "Resets at midnight." : ""
     ].filter(Boolean).join(" · ");
     this.updateStatus();
@@ -165,10 +148,13 @@ export class Reader {
     )) this.count.focus({ preventScroll: true });
     this.previous.disabled = !canPrevious;
     this.next.disabled = !canNext;
-    this.count.style.setProperty("--digits", String(Math.min(5, String(goal).length)));
+    this.open.disabled = this.feedback.disabled = !target;
     if (this.count.title !== label) {
       this.count.title = label;
-      const visible = element("span", "", `${shortCount(seen)}  /  ${shortCount(goal)}`);
+      this.count.style.setProperty("--digits", String(Math.min(5, String(goal).length)));
+      this.count.style.setProperty("--progress", `${Math.min(1, seen / goal) * 100}%`);
+      const visible = element("span");
+      visible.append(element("strong", "", shortCount(seen)), ` / ${shortCount(goal)}`);
       visible.setAttribute("aria-hidden", "true");
       this.count.replaceChildren(visible, element("span", "sr", label));
     }

@@ -243,7 +243,7 @@ describe("X frame actions", () => {
     });
 
     const result = await adapter.notInterested({ id: "x-status-3", element });
-    expect(result.ok).toBe(true);
+    expect(result).toEqual({ ok: true });
     expect(clicked).toEqual(["Más", "Not interested"]);
   });
 });

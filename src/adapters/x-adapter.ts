@@ -1153,10 +1153,8 @@ export class XAdapter implements Adapter {
 
     target.click();
 
-    return {
-      ok: true,
-      message: "Marked as not interested."
-    };
+    // X supplies the confirmation and Undo control.
+    return { ok: true };
   }
 
   private bookmarkControl(handle: PostHandle) {

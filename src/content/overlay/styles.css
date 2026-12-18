@@ -145,28 +145,65 @@ header .icon { color: var(--muted) }
 }
 .reader .icon, .reader .mark, .end { width: 42px; height: 42px; min-height: 0; padding: 0; color: var(--ink) }
 .rail {
+  position: relative;
   pointer-events: auto;
   width: fit-content;
   max-width: 100%;
-  display: flex;
+  display: grid;
+  /* Equal space for the two labels keeps the count and arrows centered. */
+  grid-template-columns: auto 1fr auto auto auto 1fr auto;
   align-items: center;
-  justify-content: center;
   gap: 2px;
   margin-inline: auto;
   padding: 6px;
   border-radius: 18px;
 }
-.rail > * { flex-shrink: 1 }
+.post-action {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  height: 42px;
+  white-space: nowrap;
+  padding: 0 9px;
+  color: var(--ink);
+  font-weight: 520;
+}
+.post-action svg { width: 16px; height: 16px; flex-shrink: 0 }
+@container (max-width: 570px) {
+  .rail { grid-template-columns: auto auto 1fr 1fr auto auto }
+  .count { grid-column: span 2 }
+  .post-action { grid-row: 1 }
+  .post-action.open { grid-column: 1 / 4 }
+  .post-action.feedback { grid-column: 4 / -1 }
+}
 .mark svg { width: 16px; color: var(--muted) }
 .end { font-size: 13px; font-weight: 550 }
-.count { border-radius: 5px; font-variant-numeric: tabular-nums; font-weight: 540; white-space: nowrap; min-width: calc(30px + var(--digits, 2) * 2ch) }
+.count {
+  display: grid;
+  gap: 4px;
+  min-width: min(calc(36px + var(--digits, 2) * 2ch), 100cqw - 200px);
+  border-radius: 5px;
+  font-size: 14px;
+  line-height: 1.25;
+  font-variant-numeric: tabular-nums;
+  font-weight: 520;
+  white-space: nowrap;
+}
+.count strong { color: var(--ink); font-size: 16px; font-weight: 660 }
+.count::after {
+  content: "";
+  height: 3px;
+  border-radius: 2px;
+  background: linear-gradient(to right, var(--accent) var(--progress), var(--stroke) var(--progress));
+}
 .status, .result { max-width: 400px; margin-inline: auto; line-height: 1.5; padding: 0 7px; text-wrap: balance }
 .status button, .result button { color: var(--accent); min-height: 32px; padding: 0 7px; pointer-events: auto }
 .result { font-weight: 540; color: var(--ink); font-size: 14px }
 .result span::after { content: "·"; padding-left: 9px; color: var(--muted) }
 
 @media (hover: hover) and (pointer: fine) and (forced-colors: none) {
-  .reader:not(:has(:focus-visible, [aria-expanded="true"], dialog[open])) .rail:not(:hover) > :not(.count) {
+  .reader:not(:has(:focus-visible, [aria-expanded="true"])) .rail:not(:hover) > :not(.count) {
     opacity: 0;
     pointer-events: none;
   }
@@ -179,17 +216,18 @@ header .icon { color: var(--muted) }
   .rail > :not(.count) { transition: opacity 140ms ease }
 }
 @media (hover: none), (any-pointer: coarse) {
-  .reader .rail > button, .reader .rail > .mark, .icon { width: 44px; height: 44px; min-height: 44px }
+  .reader .rail > :is(.icon, .mark, .end), .icon { width: 44px; height: 44px; min-height: 44px }
+  .post-action { height: 44px }
   .rail > button:enabled, .rail > .mark { opacity: 1 !important; pointer-events: auto !important }
   .rail > button:disabled { opacity: .36 !important }
   .result button, .menu button, .status button { min-height: 44px }
 }
 .menu {
   pointer-events: auto;
-  width: min(calc(100% - 20px), 250px);
+  width: min(100%, 250px);
   position: absolute;
-  bottom: calc(60px + clamp(6px, 4cqh, 30px));
-  left: max(10px, calc(50% - 122px));
+  bottom: calc(100% + 4px);
+  left: 0;
   padding: 6px;
   border: 1px solid var(--line);
   border-radius: 13px;
@@ -197,7 +235,7 @@ header .icon { color: var(--muted) }
   color: var(--ink);
   text-align: left;
   box-shadow: var(--shadow);
-  max-height: calc(100cqh - 96px);
+  max-height: calc(100cqh - 100% - 42px);
   overflow: auto;
   overscroll-behavior: contain;
 }

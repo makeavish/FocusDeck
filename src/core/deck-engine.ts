@@ -19,7 +19,7 @@ export interface DeckViewState {
   focusedMeta: PostMeta | null;
   feedCount: number;
   feedItems: PostHandle[];
-  navigation: { position: number; canPrevious: boolean; canNext: boolean };
+  navigation: { canPrevious: boolean; canNext: boolean };
 }
 
 interface RuntimeState {
@@ -232,14 +232,17 @@ export class DeckEngine {
       return true;
     }
     if (resumed && allowReplacement) {
-      const replacement = this.adapter.getFeedItems().find(item => {
+      const items = this.adapter.getFeedItems();
+      // If X has only reloaded earlier posts, let the reader continue on one of them for free.
+      const replacement = items.find(item => {
         const key = this.getProgressKey(item);
         return key && !viewedSet.has(key);
-      });
+      }) ?? items.find(item => this.getProgressKey(item));
       if (replacement) await this.applyFocusedHandle(replacement, "navigate");
-      else {
-        this.adapter.triggerLazyLoad?.();
-        await this.pause("manual");
+      if (!this.focusedHandle && this.getPhase() === "active" && !this.waitingForFirstView) {
+        // X replaced the timeline during the save or reservation. Retry within the same startup deadline.
+        await this.dispose();
+        return false;
       }
     } else if (resumed) {
       await this.focusNearestToViewportCenter(true);
@@ -343,10 +346,8 @@ export class DeckEngine {
         feedItems.find((handle) => handle.id === this.focusedHandle?.id) ?? null
       : null;
     const { items, index, reviewing } = this.navigationItems(feedItems);
-    const key = focusedHandle && this.getProgressKey(focusedHandle);
     return {
       navigation: {
-        position: key ? this.state.snapshot.stats.viewedPostIds.indexOf(key) + 1 : 0,
         canPrevious: index > 0 || (reviewing && index < 0 && items.length > 0),
         canNext: !reviewing || (index >= 0 && index < items.length - 1)
       },
