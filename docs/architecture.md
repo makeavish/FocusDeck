@@ -39,7 +39,7 @@ On supported routes (`x.com` / `twitter.com`):
 - On detail/thread/media routes, session is paused (`pauseReason=details`) and detail/reply scrolling does not increment feed counters.
 - Reaching the target or choosing End closes the saved session. The tab still allows navigation through loaded, previously presented posts, one at a time. Unseen posts remain hidden and inert.
 - In viewed-only explore mode, auxiliary feed-side UI remains visible while blocked posts stay non-interactive.
-- The count sits below the post. Navigation and End appear on hover, keyboard focus and touch. More actions opens post actions and Settings.
+- The count and progress line below the post track unique views against the session target. They stay put when revisiting a post. Hover, keyboard focus and touch reveal Open, Not interested, navigation and End. More actions contains Bookmark and Settings.
 - A shortcut key FocusDeck handles is stopped before the page sees it, because X binds the same keys (`J`/`K` move X's own post focus).
 
 ## X Markup
@@ -77,7 +77,7 @@ Route transitions are detected with:
 ### Leaving and returning to the feed
 
 - Leaving a feed pauses the session, removes the controls and gives X its full page back. The optional Following exemption does this even when the URL stays the same.
-- A thread can remain mounted after X changes the URL back to Home. Remember its card elements and IDs until the timeline replaces them. Restore the previous post if available. Ask before counting a replacement.
+- A thread can remain mounted after X changes the URL back to Home. Remember its card elements and IDs until the timeline replaces them. Restore the previous post if available. Otherwise offer the same Resume or End choice as a reopened session.
 - The chooser and the daily limit screen cover the feed column only. They leave X’s navigation and keyboard focus alone. The shadow root sits outside the virtualized list and follows the column on scroll and resize.
 - **Close tab** asks the worker to close the sender’s tab. **Open in background** sends `focusdeck:open-background-tab` to create an inactive tab in the same window.
 
@@ -94,7 +94,8 @@ Route transitions are detected with:
 - Daily usage is owned by the service worker. Tabs reserve views, then atomically commit usage and session progress by session ID and progress key before exposure. Cancelled requests release reservations or undo unapplied commits; unacknowledged commits remain presentable on recovery even at the cap, and are acknowledged after showing without another charge. The recovered post remains readable while new progress stays blocked; leaving or stopping ends this presentation exception.
 - Tabs watch `storage.onChanged` for usage and limit changes, so Settings edits, usage resets, and other tabs' views apply immediately. Tabs also refresh at local midnight and on activation.
 - Durable snapshots live in `focusdeck:session-snapshots`, keyed by session ID. Tab leases and document owner tokens live in `storage.session`, so browser restarts cannot reuse numeric tab ownership. Loading provisionally suspends ownership; surviving documents reclaim only their unadopted session before progressing. Discard or document replacement revokes ownership without deleting progress. Uncommitted reservations expire after 30 seconds; current requests retry once with a fresh reservation. A tab can only save or clear its leased session.
-- A reload restores the same tab’s post. A tab adopting a closed session asks whether to resume or end it. Settings can forget only the confirmed IDs that remain unowned and have no live reservation or outstanding presentation. After a browser restart, unleased snapshots remain recoverable. Legacy migration writes the destination and marker before removing the old key.
+- A reload restores the same tab’s post when available. A tab adopting a closed session asks whether to resume or end it. Resume prefers the saved post, then the first unseen post, then a loaded repeat if nothing new is available. Only the unseen post uses a view. Automatic restoration never authorizes a replacement.
+- Settings can forget only the confirmed IDs that remain unowned and have no live reservation or outstanding presentation. After a browser restart, unleased snapshots remain recoverable. Legacy migration writes the destination and marker before removing the old key.
 
 ### Known limitations
 
@@ -104,7 +105,7 @@ Route transitions are detected with:
 
 ## Action Safety Model
 
-- Opening a post, bookmarking and giving feedback require an explicit user command. “Not interested” also asks for confirmation.
+- Opening a post, bookmarking and giving feedback require an explicit user command. “Not interested” uses X’s own menu and leaves confirmation and Undo to X.
 - Bookmark and feedback commands share a dispatcher with a one-second minimum interval. The adapter verifies the post identity and checks X’s bookmark state before reporting success.
 - No background automation or bulk actions.
 - Fallback assist mode is used when native selectors drift.

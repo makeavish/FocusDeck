@@ -4,7 +4,7 @@ import { button, element, icon, iconButton, shortCount } from "./elements";
 import type { OverlayCallbacks } from "./overlay";
 
 export type Recovery = {
-  kind: "resume" | "missing" | "pending" | "retry";
+  kind: "resume" | "pending" | "retry";
   snapshot: SessionSnapshot;
 };
 
@@ -165,20 +165,16 @@ export class Chooser {
       const seen = snapshot.stats.viewedCount;
       count = snapshot.config.postLimit - seen;
       title = "Continue your session?";
-      description = `${seen} of ${snapshot.config.postLimit} seen. ${posts(count)} left.`;
+      description = `${posts(count)} left. Only new posts count.`;
       primary = "Resume session";
       secondary = "End session";
-      if (kind === "missing") {
-        title = "Can’t find your last post";
-        description = `${seen} of ${snapshot.config.postLimit} seen. Showing the next post will count as a view.`;
-        primary = "Show next post";
-      } else if (kind === "pending") {
+      if (kind === "pending") {
         title = "Waiting for your post";
         description = "This post already counts. Retrying or ending the session won’t change today’s count.";
         primary = "Retry";
       } else if (kind === "retry") {
         title = "Session paused";
-        description = "Couldn’t restore this session. Try again or reload this tab.";
+        description = "Try again or reload this tab. Only new posts count.";
         primary = "Retry";
       }
     }

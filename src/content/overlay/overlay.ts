@@ -186,10 +186,6 @@ export class OverlayController {
     return this.reader.busy || this.isPromptOrDailyLimitVisible();
   }
 
-  confirmFeedback(): void {
-    this.reader.confirmFeedback();
-  }
-
   setWaiting(waiting: boolean, failure?: string): void {
     this.chooser.setWaiting(waiting, failure);
   }

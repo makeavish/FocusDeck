@@ -26,6 +26,7 @@ const state = vi.hoisted(() => ({
   dailyModalShows: 0,
   acknowledgments: [] as { progressKey: string }[],
   runtimeId: "focusdeck-test" as string | undefined,
+  notInterested: vi.fn((_post: PostHandle) => ({ ok: true })),
   unmounted: 0
 }));
 
@@ -83,6 +84,7 @@ vi.mock("@/adapters/x-adapter", () => ({ XAdapter: class {
   getHandleId = (element: HTMLElement) => state.items.find((item) => item.element === element)?.id ?? null;
   getPostMeta = () => null;
   focusItem = () => undefined;
+  notInterested = state.notInterested;
 } }));
 vi.mock("@/content/following-bypass", () => ({
   isFollowingBypassActive: (_settings: unknown, feed: boolean) => feed && state.following,
@@ -194,8 +196,12 @@ async function start(postLimit = 20): Promise<void> {
 }
 
 
+function pressKey(key: string, repeat = false): void {
+  for (const callback of events.get("keydown") ?? []) callback({ key, repeat, target: null, composedPath: () => [], preventDefault() {}, stopPropagation() {} });
+}
+
 function nextPost(): void {
-  for (const callback of events.get("keydown") ?? []) callback({ key: "j", target: null, composedPath: () => [], preventDefault() {}, stopPropagation() {} });
+  pressKey("j");
 }
 
 function expectReadable(element: HTMLElement): void {
@@ -223,6 +229,7 @@ describe("content runtime gating and route reconciliation", () => {
     state.scans = 0;
     state.runtimeId = "focusdeck-test";
     state.unmounted = 0;
+    state.notInterested.mockClear();
     state.acknowledgments = [];
     state.dailyModalShows = 0;
     state.claimRead = null;
@@ -278,6 +285,23 @@ describe("content runtime gating and route reconciliation", () => {
   }
 
   afterEach(() => { vi.clearAllTimers(); vi.useRealTimers(); vi.unstubAllGlobals(); });
+
+  it("sends feedback once on X and ignores key repeat and stale button targets", async () => {
+    await start();
+    const [first] = state.items;
+    pressKey("x");
+    pressKey("x", true);
+    await settle();
+    expect(state.notInterested).toHaveBeenCalledOnce();
+    expect(state.notInterested.mock.calls[0][0].id).toBe(first.id);
+    expect(state.overlay?.view?.snapshot.stats.actions.notInterested).toBe(1);
+    nextPost();
+    await settle();
+    state.overlay!.callbacks.onAction("notInterested", first);
+    await vi.advanceTimersByTimeAsync(1200);
+    expect(state.notInterested).toHaveBeenCalledOnce();
+    expect(state.overlay?.status).toBe("The post changed. Try again.");
+  });
 
   it("locks newly inserted idle cards and observes a stable ancestor", () => {
     expect(state.overlay?.prompt).toBe(true);
@@ -787,6 +811,35 @@ describe("content runtime gating and route reconciliation", () => {
     }
   });
 
+  it.each([
+    { feed: ["a", "b"], focus: "b", seen: 6 },
+    { feed: ["b", "last"], focus: "last", seen: 5 },
+    { feed: ["provisional-b", "a"], focus: "a", seen: 5 }
+  ])("resumes a closed session in one click with $feed loaded", async ({ feed, focus, seen }) => {
+    state.snapshot = {
+      sessionId: "closed", adapterId: "x", phase: "active", pauseReason: null, focusedPostId: "last",
+      config: { themeMode: "system", postLimit: 10, minimalMode: true }, startedAt: 1, updatedAt: 2,
+      stats: { viewedPostIds: ["a", "c", "d", "e", "last"], viewedCount: 5, actions: { bookmarked: 0, notInterested: 0, openedDetails: 0 } }
+    };
+    state.context.usage.global.postsViewed = 5;
+    state.claimRead = async id => ({ ...structuredClone(state.snapshot!), requiresResume: !id });
+    await openFeedTab();
+    expect(state.overlay?.recovery?.kind).toBe("resume");
+    expect(state.reservations).toHaveLength(0);
+
+    // X can reorder the feed between showing the prompt and clicking Resume.
+    state.items = feed.map(handle);
+    state.overlay!.callbacks.onResume();
+    await settle();
+    expect(state.overlay?.recovery).toBeNull();
+    expect(state.overlay?.view?.snapshot).toMatchObject({
+      sessionId: "closed", focusedPostId: focus, config: { postLimit: 10 }, stats: { viewedCount: seen }
+    });
+    expectReadable(state.items.find(item => item.id === focus)!.element);
+    expect(state.reservations).toHaveLength(seen - 5);
+    expect(state.context.usage.global.postsViewed).toBe(seen);
+  });
+
   it("preserves an interrupted resume when its replacement request resolves after navigation", async () => {
     await navigate("https://x.com/alice/status/10");
     state.snapshot = {
@@ -798,7 +851,7 @@ describe("content runtime gating and route reconciliation", () => {
     state.viewRead = () => new Promise((resolve) => { release = resolve; });
     await navigate("https://x.com/home");
     expect(state.snapshot.stats.viewedPostIds).toEqual(["missing"]);
-    expect(state.overlay?.recovery?.kind).toBe("missing");
+    expect(state.overlay?.recovery?.kind).toBe("resume");
     expect(state.reservations).toHaveLength(0);
     state.overlay!.callbacks.onResume();
     await settle();
@@ -811,11 +864,68 @@ describe("content runtime gating and route reconciliation", () => {
     expect(state.snapshot?.stats.viewedPostIds).toEqual(["missing"]);
     expect(state.context.usage.global.postsViewed).toBe(0);
     await navigate("https://x.com/home");
-    expect(state.overlay?.recovery?.kind).toBe("missing");
+    expect(state.overlay?.recovery?.kind).toBe("resume");
     state.overlay!.callbacks.onResume();
     await settle();
     expect(state.overlay?.view?.snapshot.stats.viewedPostIds).toEqual(["missing", "a"]);
     expect(state.context.usage.global.postsViewed).toBe(1);
+  });
+
+  it("finishes the same Resume if X recycles the replacement during its reservation", async () => {
+    await start(10);
+    await navigate("https://x.com/alice/status/10");
+    state.items = [handle("stale")];
+    await navigate("https://x.com/home");
+    let release!: (result: DailyViewResult) => void;
+    state.viewRead = () => new Promise(resolve => { release = resolve; });
+    state.overlay!.callbacks.onResume();
+    await settle();
+    state.items = [handle("fresh")];
+    mutation(state.items[0].element);
+    await vi.advanceTimersByTimeAsync(30);
+    state.viewRead = null;
+    release({ ...structuredClone(state.context), allowed: true });
+    await vi.advanceTimersByTimeAsync(300);
+    expect(state.overlay?.view?.snapshot.stats.viewedPostIds).toEqual(["a", "fresh"]);
+    expect(state.context.usage.global.postsViewed).toBe(2);
+  });
+
+  it("waits for the refreshed timeline after one Resume and counts only the last available view", async () => {
+    state.context.limits.global.maxPosts = 2;
+    await start(2);
+    await navigate("https://x.com/alice/status/10");
+    state.items = [handle("provisional-feed")];
+    await navigate("https://x.com/home");
+    expect(state.overlay?.recovery?.kind).toBe("resume");
+    state.overlay!.callbacks.onResume();
+    await vi.advanceTimersByTimeAsync(300);
+    expect(state.context.usage.global.postsViewed).toBe(1);
+
+    state.items = [handle("fresh"), handle("extra")];
+    mutation(state.items[0].element);
+    await vi.advanceTimersByTimeAsync(200);
+    expect(state.overlay?.recovery).toBeNull();
+    expect(state.overlay?.view?.snapshot.phase).toBe("completed");
+    expectReadable(state.items[0].element);
+    expect(state.items[1].element.inert).toBe(true);
+    expect(state.context.usage.global.postsViewed).toBe(2);
+  });
+
+  it("continues on Retry if X took too long to load after Resume", async () => {
+    await start();
+    await navigate("https://x.com/alice/status/10");
+    state.items = [handle("provisional-feed")];
+    await navigate("https://x.com/home");
+    state.overlay!.callbacks.onResume();
+    await vi.advanceTimersByTimeAsync(12_500);
+    expect(state.overlay?.prompt).toBe(true);
+    expect(state.context.usage.global.postsViewed).toBe(1);
+
+    state.items = [handle("fresh")];
+    state.overlay!.callbacks.onResume();
+    await settle();
+    expect(state.overlay?.view?.snapshot.stats.viewedPostIds).toEqual(["a", "fresh"]);
+    expect(state.context.usage.global.postsViewed).toBe(2);
   });
 
   it.each(["reset", "midnight", "limit edit"] as const)("rechecks allowance on Following return after %s", async (change) => {

@@ -29,7 +29,7 @@ FocusDeck turns your X feed into a deliberate, one-post-at-a-time read. No infin
 **What FocusDeck doesn't do**
 
 • Replace X's post UI. Posts look exactly as they do on X.
-• Act on its own. Bookmark and “Not interested” use X’s own controls and share a one-second rate limit. FocusDeck asks before sending feedback.
+• Act on its own. Bookmark and “Not interested” use X’s own controls when you click a button or press a shortcut. They share a one-second rate limit.
 • Load remote code or send data anywhere. Settings and counts stay in your browser's local storage.
 
 **Settings**
@@ -42,7 +42,7 @@ Click the toolbar icon to open Settings. Set the daily limit and see today's cou
 • K or ↑ for the previous post
 • O to open the post in a background tab
 • S to bookmark on X
-• X to confirm “Not interested” on X
+• X to mark a post as “Not interested” on X
 
 ---
 

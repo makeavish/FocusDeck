@@ -21,7 +21,7 @@ function view(): DeckViewState {
   const focusedHandle = { id: "a", element: document.createElement("article") };
   return {
     focusedHandle, focusedMeta: null, feedCount: 1, feedItems: [focusedHandle],
-    navigation: { position: 1, canPrevious: false, canNext: true },
+    navigation: { canPrevious: false, canNext: true },
     snapshot: {
       adapterId: "x", phase: "active", startedAt: 0, updatedAt: 0, focusedPostId: "a", pauseReason: null,
       config: { themeMode: "system", minimalMode: true, postLimit: 10 },
@@ -112,6 +112,39 @@ describe("choosing a session", () => {
 });
 
 describe("reading", () => {
+  it("opens a post and sends feedback directly from the bar without a dialog", () => {
+    const current = view();
+    overlay.setView(current);
+    const open = find('.rail > [aria-keyshortcuts="o"]');
+    const feedback = find('.rail > [aria-keyshortcuts="x"]');
+    expect(open.textContent).toBe("Open");
+    expect(feedback.textContent).toBe("Not interested");
+    open.click();
+    expect(callbacks.onOpenPost).toHaveBeenCalledOnce();
+
+    feedback.click();
+    expect(shadow.querySelector("dialog")).toBeNull();
+    expect(callbacks.onAction).toHaveBeenCalledExactlyOnceWith("notInterested", current.focusedHandle);
+
+    overlay.setView({ ...current, focusedHandle: null }, "early");
+    expect(feedback.disabled).toBe(true);
+    expect(open.disabled).toBe(true);
+  });
+
+  it("keeps one progress count when revisiting an earlier post, including after End", () => {
+    const current = view();
+    current.snapshot.stats.viewedPostIds = ["a", "b", "c", "d", "e", "f"];
+    current.snapshot.stats.viewedCount = 6;
+    for (const ending of [undefined, "early"] as const) {
+      overlay.setView(current, ending);
+      expect(find(".status").hidden).toBe(true);
+      expect(find(".count .sr").textContent).toBe("6 of 10 seen");
+      expect(find(".count [aria-hidden]").textContent?.replace(/\s/g, "")).toBe("6/10");
+    }
+    overlay.setView(current, "daily");
+    expect(find(".status").textContent).toBe("Resets at midnight.");
+  });
+
   it("leaves next in place when finished and keeps close separate", () => {
     const current = view();
     overlay.setView(current);
@@ -137,5 +170,13 @@ describe("reading", () => {
     find(".menu").dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true }));
     expect(find(".menu").hidden).toBe(true);
     expect(shadow.activeElement).toBe(more);
+  });
+
+  it("focuses Settings when the post is already bookmarked", () => {
+    vi.mocked(callbacks.isBookmarked).mockReturnValue(true);
+    overlay.setView(view());
+    find('[aria-label="More actions"]').click();
+    expect(find(".menu button").disabled).toBe(true);
+    expect(shadow.activeElement?.textContent).toBe("Settings");
   });
 });

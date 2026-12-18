@@ -151,7 +151,7 @@ function ensureOverlay(): OverlayController {
     onNext: () => void moveNext(),
     onEnd: () => engine?.end(),
     onResume: () => {
-      if (recovery) void startSession({}, recovery.snapshot, recovery.kind === "missing");
+      if (recovery) void startSession({}, recovery.snapshot, recovery.kind !== "pending");
     },
     onDiscard: () => void discardRecovery()
   });
@@ -339,7 +339,7 @@ async function resumeOnFeed(): Promise<void> {
   if (id && (!key || !before.snapshot.stats.viewedPostIds.includes(key))) {
     // The timeline is back, but the original post isn't loaded.
     await current.pause("manual");
-    offerRecovery({ kind: "missing", snapshot: before.snapshot });
+    offerRecovery({ kind: "resume", snapshot: before.snapshot });
     return;
   }
   await current.resume();
@@ -408,6 +408,13 @@ function ensureFocusLayerStyle(): void {
     /* Let X's own preferences, composer, media viewer and menus appear above the timeline. */
     body:has(${X_POPUP}) ~ #${OVERLAY_HOST_ID} {
       display: none !important;
+    }
+
+    /* Keep X's own Undo button clickable when its toast occupies the same space as the reader. */
+    body:has(:is([data-testid='toast'], [data-slot='toast'], #layers [role='alert'], #layers [role='status'])
+      :is(button, [role='button']):not([hidden], [aria-hidden='true'], [hidden] *, [aria-hidden='true'] *))
+      ~ #${OVERLAY_HOST_ID}::part(reader) {
+      visibility: hidden;
     }
   `;
   document.head.append(style);
@@ -548,7 +555,7 @@ function installSessionKeyboardShortcuts(): void {
       void runAction("bookmark");
     },
     onNotInterested: () => {
-      overlay?.confirmFeedback();
+      void runAction("notInterested");
     },
     onOpenPost: () => {
       void openFocusedPostInBackground();
@@ -1578,7 +1585,7 @@ async function runSessionStart(overrides: Partial<SessionConfig>, resumeSnapshot
       setAuxiliaryUiHidden(false);
       setFeedLocked(false);
     }
-    if (resumeForAdapter) offerRecovery({ kind: resumeForAdapter.pendingPresentations?.length ? "pending" : "retry", snapshot: resumeForAdapter });
+    if (resumeForAdapter) offerRecovery({ kind: resumeForAdapter.pendingPresentations?.length ? "pending" : "resume", snapshot: resumeForAdapter });
     overlayRef.setWaiting(false, "X hasn’t loaded any posts. Try again.");
     return false;
   }
@@ -1586,7 +1593,7 @@ async function runSessionStart(overrides: Partial<SessionConfig>, resumeSnapshot
   const view = localEngine.getViewState();
   if (view && !view.focusedHandle && !postLimitExploreMode && !recovery) {
     if (view.snapshot.pendingPresentations?.length) offerRecovery({ kind: "pending", snapshot: view.snapshot });
-    else if (localEngine.getPauseReason() === "manual") offerRecovery({ kind: "missing", snapshot: view.snapshot });
+    else if (localEngine.getPauseReason() === "manual") offerRecovery({ kind: "resume", snapshot: view.snapshot });
   }
   if (engine === localEngine && !recovery && (localEngine.getPhase() === "active" || postLimitExploreMode)) {
     installSessionKeyboardShortcuts();

@@ -19,7 +19,7 @@ export interface DeckViewState {
   focusedMeta: PostMeta | null;
   feedCount: number;
   feedItems: PostHandle[];
-  navigation: { position: number; canPrevious: boolean; canNext: boolean };
+  navigation: { canPrevious: boolean; canNext: boolean };
 }
 
 interface RuntimeState {
@@ -194,7 +194,8 @@ export class DeckEngine {
     viewedSet.clear();
     for (const key of nextSnapshot.stats.viewedPostIds) viewedSet.add(key);
     // Present already-charged progress before applying either cap to recovery.
-    const pendingHandle = this.adapter.getFeedItems().find((handle) => nextSnapshot.pendingPresentations?.some((pending) =>
+    const items = this.adapter.getFeedItems();
+    const pendingHandle = items.find((handle) => nextSnapshot.pendingPresentations?.some((pending) =>
       pending.progressKey === this.getProgressKey(handle) &&
       (!pending.postId || pending.postId === handle.id)));
     if (pendingHandle && await this.applyFocusedHandle(pendingHandle, "navigate")) {
@@ -219,31 +220,26 @@ export class DeckEngine {
     this.attachObserver();
     this.attachWindowTracking();
 
-    const original = nextSnapshot.focusedPostId && this.findHandleById(nextSnapshot.focusedPostId);
-    if (original && viewedSet.has(this.getProgressKey(original) ?? "") && await this.restoreFocus(original.id)) {
-      this.emit();
-      this.persistSoon();
-      return true;
-    }
-
-    if (resumed && !allowReplacement && nextSnapshot.stats.viewedCount > 0) {
-      // X may still be showing a different feed or replies. Only the reader can authorize a replacement.
-      await this.pause("manual");
-      return true;
-    }
+    const original = items.find(item => item.id === nextSnapshot.focusedPostId && viewedSet.has(this.getProgressKey(item) ?? ""));
     if (resumed && allowReplacement) {
-      const replacement = this.adapter.getFeedItems().find(item => {
+      // If X has only reloaded earlier posts, let the reader continue on one of them for free.
+      const target = original ?? items.find(item => {
         const key = this.getProgressKey(item);
         return key && !viewedSet.has(key);
-      });
-      if (replacement) await this.applyFocusedHandle(replacement, "navigate");
-      else {
-        this.adapter.triggerLazyLoad?.();
-        await this.pause("manual");
+      }) ?? items.find(item => this.getProgressKey(item));
+      if (target) await this.applyFocusedHandle(target, "navigate");
+      if (!this.focusedHandle && this.getPhase() === "active" && !this.waitingForFirstView) {
+        // X redrew the target during startup. Look for the original again before counting a new post.
+        await this.dispose();
+        return false;
       }
-    } else if (resumed) {
-      await this.focusNearestToViewportCenter(true);
-    } else if (!await this.focusViewport("first", true)) {
+    } else if (resumed && nextSnapshot.stats.viewedCount > 0) {
+      // Automatic restores must never substitute another post.
+      if (!original || !await this.applyFocusedHandle(original, "navigate")) {
+        await this.pause("manual");
+        return true;
+      }
+    } else if (resumed || !await this.focusViewport("first", true)) {
       await this.focusNearestToViewportCenter(true);
     }
     this.emit();
@@ -343,10 +339,8 @@ export class DeckEngine {
         feedItems.find((handle) => handle.id === this.focusedHandle?.id) ?? null
       : null;
     const { items, index, reviewing } = this.navigationItems(feedItems);
-    const key = focusedHandle && this.getProgressKey(focusedHandle);
     return {
       navigation: {
-        position: key ? this.state.snapshot.stats.viewedPostIds.indexOf(key) + 1 : 0,
         canPrevious: index > 0 || (reviewing && index < 0 && items.length > 0),
         canNext: !reviewing || (index >= 0 && index < items.length - 1)
       },
