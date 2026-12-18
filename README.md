@@ -52,6 +52,14 @@ Preferences, session IDs and counts stay in your browser. FocusDeck has no analy
 
 ## What's new
 
+### 1.1.0
+
+- Open Chat, check Notifications or write a post without starting a session, even at the daily limit.
+- Only the count stays visible below the post. Hover over it or use Tab to reveal the controls. On touchscreens the buttons stay visible.
+- End a session and revisit posts you’ve already seen. Closing the tab is a separate choice.
+- Return from photos and threads to the same post. If a post disappears, FocusDeck asks before counting a replacement.
+- Settings save preferences immediately. Changes to the daily limit take effect when you choose Apply.
+
 ### 1.0.4
 
 - Sessions start again on X feeds that mark posts as articles, including the layout seen in Zen.
@@ -139,7 +147,7 @@ npm run release:firefox
 **Outputs:**
 
 - `dist/firefox/manifest.json` and `dist/firefox/content.js`
-- `release/focusdeck-firefox-v1.0.4.zip` with `npm run pack:firefox`
-- `release/focusdeck-source-v1.0.4.zip` with `npm run pack:source` or `npm run pack`
+- `release/focusdeck-firefox-v1.1.0.zip` with `npm run pack:firefox`
+- `release/focusdeck-source-v1.1.0.zip` with `npm run pack:source` or `npm run pack`
 
 All source is human-readable (`.ts`, `.html`, `.css`). Minified files are generated only in `dist/` during the build.
