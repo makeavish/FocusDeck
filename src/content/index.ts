@@ -151,7 +151,7 @@ function ensureOverlay(): OverlayController {
     onNext: () => void moveNext(),
     onEnd: () => engine?.end(),
     onResume: () => {
-      if (recovery) void startSession({}, recovery.snapshot, recovery.kind === "resume");
+      if (recovery) void startSession({}, recovery.snapshot, recovery.kind !== "pending");
     },
     onDiscard: () => void discardRecovery()
   });

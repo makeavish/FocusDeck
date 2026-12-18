@@ -174,7 +174,7 @@ export class Chooser {
         primary = "Retry";
       } else if (kind === "retry") {
         title = "Session paused";
-        description = "Couldn’t restore this session. Try again or reload this tab.";
+        description = "Try again or reload this tab. Only new posts count.";
         primary = "Retry";
       }
     }
