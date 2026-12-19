@@ -107,7 +107,8 @@ export class OverlayController {
       const x = viewport?.offsetLeft ?? 0;
       const y = viewport?.offsetTop ?? 0;
       const right = x + (viewport?.width ?? window.innerWidth);
-      let bottom = y + (viewport?.height ?? window.innerHeight);
+      const viewportBottom = y + (viewport?.height ?? window.innerHeight);
+      let bottom = viewportBottom;
       const rect = column?.getBoundingClientRect();
       const width = Math.min(right - x, rect?.width || 600);
       const left = Math.max(x, rect?.left ?? (right - width) / 2);
@@ -121,6 +122,7 @@ export class OverlayController {
       }
       if (!this.reader.root.hidden) {
         const surface = readingSurface(main);
+        this.reader.root.style.setProperty("--bottom-nav-height", `${viewportBottom - bottom}px`);
         const overlaps = rect && rect.bottom > bottom - this.reader.root.offsetHeight;
         this.reader.root.style.colorScheme = surface.colorScheme;
         this.reader.root.style.background = overlaps ? surface.background : "";
