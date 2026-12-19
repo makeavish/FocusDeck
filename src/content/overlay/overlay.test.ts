@@ -129,6 +129,8 @@ describe("reading", () => {
     overlay.setView({ ...current, focusedHandle: null }, "early");
     expect(feedback.disabled).toBe(true);
     expect(open.disabled).toBe(true);
+    find('[aria-label="More actions"]').click();
+    expect(find('[aria-keyshortcuts="s"]').disabled).toBe(true);
   });
 
   it("keeps one progress count when revisiting an earlier post, including after End", () => {

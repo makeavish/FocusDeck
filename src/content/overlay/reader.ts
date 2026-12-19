@@ -88,7 +88,7 @@ export class Reader {
     if (open) {
       const handle = this.view?.focusedHandle;
       const saved = handle && this.callbacks.isBookmarked(handle);
-      this.bookmark.disabled = Boolean(saved);
+      this.bookmark.disabled = !handle || Boolean(saved);
       this.bookmarkLabel.textContent = saved ? "Bookmarked on X" : "Bookmark on X";
       this.menu.querySelector<HTMLButtonElement>("button:enabled")?.focus({ preventScroll: true });
     } else this.more.focus({ preventScroll: true });
@@ -138,7 +138,7 @@ export class Reader {
     const { canPrevious, canNext } = view.navigation;
     const label = `${seen} of ${goal} seen`;
     this.note = [
-      !target ? "This post is no longer loaded." : "",
+      !target && !finish ? "This post is no longer loaded." : "",
       finish === "daily" ? "Resets at midnight." : ""
     ].filter(Boolean).join(" · ");
     this.updateStatus();

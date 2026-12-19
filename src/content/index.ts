@@ -460,25 +460,25 @@ function clearPostLimitBlockedMarkers(): void {
   });
 }
 
-function enforcePostLimitExploreMode(): void {
+function enforcePostLimitExploreMode(currentView?: DeckViewState | null): void {
   if (awaitingTimeline || !postLimitExploreMode || !adapter || !isFeedRoute(window.location.href) || isFollowingFeedBypassActive()) {
     return;
   }
 
-  const view = engine?.getViewState();
+  const view = currentView ?? engine?.getViewState();
   if (!view) return;
   setFeedLocked(false);
   setAuxiliaryUiHidden(false);
   for (const handle of view.feedItems) {
     const blocked = applyPostLimitStateForHandle(handle);
+    // Once reading ends, the post-limit guard alone controls which cards are visible.
+    handle.element.removeAttribute("data-focusdeck-hidden");
+    handle.element.removeAttribute("data-focusdeck-locked");
     if (!blocked && handle.element === view.focusedHandle?.element) {
-      handle.element.removeAttribute("data-focusdeck-hidden");
       handle.element.setAttribute("data-focusdeck-focused", "true");
     } else {
       handle.element.removeAttribute("data-focusdeck-focused");
-      handle.element.setAttribute("data-focusdeck-hidden", "true");
     }
-    handle.element.removeAttribute("data-focusdeck-locked");
   }
   presentReader(view);
 }
@@ -799,7 +799,8 @@ function isAllowedCardUnchanged(card: HTMLElement): boolean {
     return false;
   }
 
-  return card.hasAttribute("data-focusdeck-focused") && adapter.getHandleId(card) === timelineId;
+  const allowed = postLimitExploreMode ? postLimitViewedProgressKeys.has(timelineId) : card.hasAttribute("data-focusdeck-focused");
+  return allowed && adapter.getHandleId(card) === timelineId;
 }
 
 async function reconcileFocusedPost(currentEngine: DeckEngine, view: DeckViewState | null): Promise<void> {
@@ -872,7 +873,8 @@ function ensureFeedMutationObserver(): void {
           return;
         }
         if (postLimitExploreMode) {
-          enforcePostLimitExploreMode();
+          enforcePostLimitExploreMode(view);
+          if (view) currentEngine?.reconcileReviewFocus(view.feedItems);
           return;
         }
 
@@ -1092,7 +1094,7 @@ function applyFocusLayer(view: ReturnType<DeckEngine["getViewState"]>): void {
     return;
   }
   if (postLimitExploreMode) {
-    enforcePostLimitExploreMode();
+    enforcePostLimitExploreMode(view);
     return;
   }
 

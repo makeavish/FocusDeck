@@ -26,6 +26,7 @@ const state = vi.hoisted(() => ({
   dailyModalShows: 0,
   acknowledgments: [] as { progressKey: string }[],
   runtimeId: "focusdeck-test" as string | undefined,
+  focusItem: vi.fn((_post: PostHandle) => undefined),
   notInterested: vi.fn((_post: PostHandle) => ({ ok: true })),
   unmounted: 0
 }));
@@ -83,7 +84,7 @@ vi.mock("@/adapters/x-adapter", () => ({ XAdapter: class {
   getProgressKey = (handle: PostHandle) => handle.id.startsWith("provisional-") ? null : handle.id;
   getHandleId = (element: HTMLElement) => state.items.find((item) => item.element === element)?.id ?? null;
   getPostMeta = () => null;
-  focusItem = () => undefined;
+  focusItem = state.focusItem;
   notInterested = state.notInterested;
 } }));
 vi.mock("@/content/following-bypass", () => ({
@@ -204,6 +205,12 @@ function nextPost(): void {
   pressKey("j");
 }
 
+async function scrollFeed(top: number): Promise<void> {
+  doc.documentElement.scrollTop = top;
+  for (const callback of events.get("scroll") ?? []) callback({ type: "scroll" });
+  await vi.advanceTimersByTimeAsync(32);
+}
+
 function expectReadable(element: HTMLElement): void {
   for (const attribute of ["data-focusdeck-locked", "data-focusdeck-hidden", "data-focusdeck-dimmed", "data-focusdeck-post-limit-blocked"]) {
     expect(element.hasAttribute(attribute), attribute).toBe(false);
@@ -229,6 +236,7 @@ describe("content runtime gating and route reconciliation", () => {
     state.scans = 0;
     state.runtimeId = "focusdeck-test";
     state.unmounted = 0;
+    state.focusItem.mockClear();
     state.notInterested.mockClear();
     state.acknowledgments = [];
     state.dailyModalShows = 0;
@@ -383,15 +391,72 @@ describe("content runtime gating and route reconciliation", () => {
     expect(state.context.usage.global.postsViewed).toBe(1);
   });
 
-  it("keeps viewed posts playable through their own mutations after the session target", async () => {
-    await start(1);
-    await vi.advanceTimersByTimeAsync(20); await settle();
-    const element = state.items[0].element;
-    expect(element.hasAttribute("data-focusdeck-post-limit-blocked")).toBe(false);
-    mutation(element);
-    expect(element.hasAttribute("data-focusdeck-post-limit-blocked")).toBe(false);
-    expect((element as HTMLElement & { inert: boolean }).inert).toBe(false);
-    expect(state.items[1].element.getAttribute("data-focusdeck-post-limit-blocked")).toBe("true");
+  it.each(["target", "End"])("lets the reader scroll back through seen posts after %s without another charge", async (finish) => {
+    const [first, last] = state.items.map(item => item.element);
+    const unseen = handle("c");
+    state.items.push(unseen);
+    await start(finish === "target" ? 2 : 10);
+    expect(last.hasAttribute("data-focusdeck-hidden")).toBe(true);
+    nextPost();
+    await settle();
+    if (finish === "End") state.overlay!.callbacks.onEnd();
+    await vi.advanceTimersByTimeAsync(32);
+
+    expect(state.overlay?.view?.focusedHandle?.id).toBe("b");
+    expectReadable(first);
+    expectReadable(last);
+    mutation(first);
+    expectReadable(first);
+    expect(unseen.element.inert).toBe(true);
+
+    // X can recycle the earlier row and restore it after the scroll ends.
+    state.focusItem.mockClear();
+    (first as unknown as FixtureElement).top = 200;
+    (last as unknown as FixtureElement).top = 340;
+    state.items[0] = { id: "replacement", element: first };
+    mutation(first);
+    expect(first.inert).toBe(true);
+    await scrollFeed(120);
+    expect(state.overlay?.view?.focusedHandle?.id).toBe("b");
+    state.items[0] = { id: "a", element: first };
+    mutation(first);
+    await vi.advanceTimersByTimeAsync(32);
+    expect(state.overlay?.view?.focusedHandle?.id).toBe("a");
+    expect(state.overlay?.view?.navigation).toEqual({ canPrevious: false, canNext: true });
+    expect(state.focusItem).not.toHaveBeenCalled();
+    pressKey("x");
+    await settle();
+    expect(state.notInterested.mock.calls[0][0].id).toBe("a");
+    nextPost();
+    mutation(first);
+    await vi.advanceTimersByTimeAsync(300);
+    expect(state.overlay?.view?.focusedHandle?.id).toBe("b");
+    expectReadable(first);
+    expectReadable(last);
+    expect(clickPrevented(unseen.element)).toBe(true);
+    expect(state.snapshot).toBeNull();
+    expect(state.reservations).toHaveLength(2);
+    expect(state.context.usage.global.postsViewed).toBe(2);
+  });
+
+  it("disables post actions past the last seen row until the reader scrolls back", async () => {
+    await start(2);
+    nextPost();
+    await settle();
+    const [first, last] = state.items.map(item => item.element as unknown as FixtureElement);
+    first.top = -1200;
+    last.top = -800;
+    await scrollFeed(1400);
+    expect(state.overlay?.view?.focusedHandle?.id).toBeUndefined();
+    expect(state.overlay?.view?.navigation).toEqual({ canPrevious: true, canNext: false });
+    pressKey("x");
+    await settle();
+    expect(state.notInterested).not.toHaveBeenCalled();
+    first.top = 100;
+    last.top = 420;
+    await scrollFeed(0);
+    expect(state.overlay?.view?.focusedHandle?.id).toBe("a");
+    expect(state.reservations).toHaveLength(2);
   });
 
   it("keeps the finished session on returning from a thread", async () => {
@@ -499,11 +564,13 @@ describe("content runtime gating and route reconciliation", () => {
     expect(state.dailyModalShows).toBe(0);
     expect(state.overlay?.prompt).toBe(false);
     expect(doc.documentElement.style.overflow).not.toBe("hidden");
+    expectReadable(first);
     expectReadable(last);
     state.overlay!.callbacks.onPrevious();
     await settle();
     expectReadable(first);
-    expect(last.hasAttribute("data-focusdeck-hidden")).toBe(true);
+    expectReadable(last);
+    expect(state.overlay?.view?.focusedHandle?.id).toBe("a");
     expect(clickPrevented(first)).toBe(false);
     expect(clickPrevented(last)).toBe(false);
     expect(unseen.element.inert).toBe(true);
@@ -519,11 +586,31 @@ describe("content runtime gating and route reconciliation", () => {
     nextPost();
     await settle();
     expectReadable(last);
-    expect(first.hasAttribute("data-focusdeck-hidden")).toBe(true);
+    expectReadable(first);
+    expect(state.overlay?.view?.focusedHandle?.id).toBe("b");
     nextPost();
     await settle();
     expect(state.reservations).toHaveLength(2);
     expect(state.context.usage.global.postsViewed).toBe(2);
+
+    // Resetting the daily cap outside the readable rows must preserve the last real post.
+    state.focusItem.mockClear();
+    (first as unknown as FixtureElement).top = -1200;
+    (last as unknown as FixtureElement).top = -800;
+    await scrollFeed(1400);
+    expect(state.overlay?.view?.focusedHandle?.id).toBeUndefined();
+    state.context.limits.global.maxPosts = 10;
+    state.storageListener!({ [STORAGE_KEYS.dailyLimits]: {} }, "local");
+    await settle();
+    expectReadable(last);
+    if (target === 2) {
+      expectReadable(first);
+      expect(state.focusItem).not.toHaveBeenCalled();
+    } else {
+      expect(first.hasAttribute("data-focusdeck-hidden")).toBe(true);
+      expect(state.overlay?.view?.focusedHandle?.id).toBe("b");
+      expect(state.focusItem.mock.calls.map(([post]) => post.id)).toEqual(["b"]);
+    }
   });
 
   it.each([20, 1])("preserves viewed posts across details and Following at the daily cap (session target %i)", async (target) => {
