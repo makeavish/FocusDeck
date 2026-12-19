@@ -52,6 +52,10 @@ Preferences, session IDs and counts stay in your browser. FocusDeck has no analy
 
 ## What's new
 
+### 1.1.2
+
+- The reading controls sit closer to the bottom so you can see more of each post. They stay clear of X’s navigation and your phone’s gesture area.
+
 ### 1.1.1
 
 - Resume once to return to your last post or continue with a new one if X refreshed the feed.
@@ -153,7 +157,7 @@ npm run release:firefox
 **Outputs:**
 
 - `dist/firefox/manifest.json` and `dist/firefox/content.js`
-- `release/focusdeck-firefox-v1.1.1.zip` with `npm run pack:firefox`
-- `release/focusdeck-source-v1.1.1.zip` with `npm run pack:source` or `npm run pack`
+- `release/focusdeck-firefox-v1.1.2.zip` with `npm run pack:firefox`
+- `release/focusdeck-source-v1.1.2.zip` with `npm run pack:source` or `npm run pack`
 
 All source is human-readable (`.ts`, `.html`, `.css`). Minified files are generated only in `dist/` during the build.
