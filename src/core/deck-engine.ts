@@ -35,6 +35,7 @@ interface EngineCallbacks {
   onWaitingForDailySlot?: () => void;
   onDailyUsageUpdated?: (usage: DailyUsage) => void;
   canCountProgress?: () => boolean;
+  reviewBounds?: () => { top: number; bottom: number };
   onError?: (message: string) => void;
 }
 
@@ -347,8 +348,8 @@ export class DeckEngine {
     const { items, index, reviewing } = this.navigationItems(feedItems);
     return {
       navigation: {
-        canPrevious: index > 0 || (reviewing && index < 0 && items.length > 0),
-        canNext: !reviewing || (index >= 0 && index < items.length - 1)
+        canPrevious: index > 0,
+        canNext: !reviewing || index < items.length - 1
       },
       snapshot: this.cloneSnapshot(this.state.snapshot),
       focusedHandle,
@@ -380,6 +381,8 @@ export class DeckEngine {
     const currentId = reviewing ? this.focusedHandle?.id : this.getFocusedPostId();
     let index = items.findIndex(item => item.id === currentId && item.element === this.focusedHandle?.element);
     if (index < 0) index = items.findIndex(item => item.id === currentId);
+    // Past the seen posts, Previous returns to the last one and Next stays disabled.
+    if (reviewing && index < 0) index = items.length;
     return { items, index, reviewing };
   }
 
@@ -387,7 +390,7 @@ export class DeckEngine {
     if (!this.state || this.callbacks.canCountProgress?.() === false) return false;
     const { items, index, reviewing } = this.navigationItems(this.adapter.getFeedItems());
     if (!items.length || (!reviewing && this.getPhase() !== "active")) return false;
-    const target = items[reviewing && index < 0 && direction === -1 ? items.length - 1 : index + direction];
+    const target = items[index + direction];
     if (!target) {
       if (!reviewing && direction === 1) this.adapter.triggerLazyLoad?.(items[items.length - 1]);
       return false;
@@ -410,7 +413,7 @@ export class DeckEngine {
     // X may mount the rows under the viewport after the scroll event has already fired.
     if (!this.reviewFollowsScroll || !this.canReview() || this.callbacks.canCountProgress?.() === false) return;
     const { items } = this.navigationItems(feed ?? this.adapter.getFeedItems());
-    const target = this.selectViewportHandle(items, "nearest");
+    const target = this.selectViewportHandle(items, "nearest", this.callbacks.reviewBounds?.());
     if (target?.id !== this.focusedHandle?.id || target?.element !== this.focusedHandle?.element) {
       this.focusReviewedPost(target);
     }
@@ -428,13 +431,15 @@ export class DeckEngine {
     return this.adapter.getProgressKey ? this.adapter.getProgressKey(handle) : handle.id;
   }
 
-  private selectViewportHandle(handles: PostHandle[], selection: ViewportSelection): PostHandle | null {
+  private selectViewportHandle(
+    handles: PostHandle[], selection: ViewportSelection, { top, bottom } = { top: 0, bottom: window.innerHeight }
+  ): PostHandle | null {
     const fromTop = selection === "first" || this.getFeedScrollOffsets().every((offset) => offset <= 2);
-    const center = window.innerHeight / 2;
+    const center = (top + bottom) / 2;
     let best: { handle: PostHandle; score: number; left: number } | null = null;
     for (const handle of handles) {
       const rect = handle.element.getBoundingClientRect();
-      if (rect.bottom <= 0 || rect.top >= window.innerHeight || rect.height <= 20 || !this.getProgressKey(handle)) continue;
+      if (rect.bottom <= top || rect.top >= bottom || rect.height <= 20 || !this.getProgressKey(handle)) continue;
       // While reading a tall post its midpoint can be far offscreen even though it fills the viewport.
       if (!fromTop && rect.top <= center && rect.bottom > center) return handle;
       const score = fromTop ? rect.top : Math.abs(rect.top + rect.height / 2 - center);

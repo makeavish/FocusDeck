@@ -1490,6 +1490,7 @@ async function runSessionStart(overrides: Partial<SessionConfig>, resumeSnapshot
 
   const localEngine: DeckEngine = new DeckEngine(adapter, dispatcher, dailyLimits, dailyUsage, {
     observeFeed: false,
+    reviewBounds: () => overlayRef.reviewBounds,
     reconcileOwnership: (snapshot) => claimSessionSnapshot(adapter.id, snapshot.sessionId),
     onComplete: (summary) => {
       if (engine === localEngine) {

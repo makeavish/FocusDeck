@@ -94,6 +94,7 @@ vi.mock("@/content/following-bypass", () => ({
   shouldSuppressFollowingLimitUi: (bypass: boolean) => bypass
 }));
 vi.mock("@/content/overlay/overlay", () => ({ OverlayController: class {
+  reviewBounds = { top: 54, bottom: 504 };
   prompt = false;
   daily = false;
   status: string | null = null;
@@ -439,26 +440,6 @@ describe("content runtime gating and route reconciliation", () => {
     expect(state.context.usage.global.postsViewed).toBe(2);
   });
 
-  it("disables post actions past the last seen row until the reader scrolls back", async () => {
-    await start(2);
-    nextPost();
-    await settle();
-    const [first, last] = state.items.map(item => item.element as unknown as FixtureElement);
-    first.top = -1200;
-    last.top = -800;
-    await scrollFeed(1400);
-    expect(state.overlay?.view?.focusedHandle?.id).toBeUndefined();
-    expect(state.overlay?.view?.navigation).toEqual({ canPrevious: true, canNext: false });
-    pressKey("x");
-    await settle();
-    expect(state.notInterested).not.toHaveBeenCalled();
-    first.top = 100;
-    last.top = 420;
-    await scrollFeed(0);
-    expect(state.overlay?.view?.focusedHandle?.id).toBe("a");
-    expect(state.reservations).toHaveLength(2);
-  });
-
   it("keeps the finished session on returning from a thread", async () => {
     await start(1);
     expectReadable(state.items[0].element);
@@ -593,12 +574,20 @@ describe("content runtime gating and route reconciliation", () => {
     expect(state.reservations).toHaveLength(2);
     expect(state.context.usage.global.postsViewed).toBe(2);
 
-    // Resetting the daily cap outside the readable rows must preserve the last real post.
+    // Once the last row is behind the sticky tabs, actions stop but a reset can still restore it.
     state.focusItem.mockClear();
-    (first as unknown as FixtureElement).top = -1200;
-    (last as unknown as FixtureElement).top = -800;
+    (first as unknown as FixtureElement).top = -214;
+    (last as unknown as FixtureElement).top = -94;
     await scrollFeed(1400);
     expect(state.overlay?.view?.focusedHandle?.id).toBeUndefined();
+    expect(state.overlay?.view?.navigation).toEqual({ canPrevious: true, canNext: false });
+    pressKey("x");
+    nextPost();
+    await settle();
+    expect(state.notInterested).not.toHaveBeenCalled();
+    expect(state.overlay?.view?.focusedHandle?.id).toBeUndefined();
+    expect(state.focusItem).not.toHaveBeenCalled();
+
     state.context.limits.global.maxPosts = 10;
     state.storageListener!({ [STORAGE_KEYS.dailyLimits]: {} }, "local");
     await settle();

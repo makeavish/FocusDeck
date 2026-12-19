@@ -85,6 +85,11 @@ export class OverlayController {
     if (!event.composedPath().includes(this.reader.root)) this.reader.dismissMenu();
   };
 
+  get reviewBounds() {
+    // The host starts below X’s sticky tabs. The controls cover the bottom of the feed.
+    return { top: this.host.getBoundingClientRect().top, bottom: this.reader.root.getBoundingClientRect().top };
+  }
+
   readonly scheduleLayout = (): void => {
     if (this.frame) return;
     this.frame = window.requestAnimationFrame(() => {
