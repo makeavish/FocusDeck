@@ -412,8 +412,11 @@ export class DeckEngine {
   reconcileReviewFocus(feed?: PostHandle[]): void {
     // X may mount the rows under the viewport after the scroll event has already fired.
     if (!this.reviewFollowsScroll || !this.canReview() || this.callbacks.canCountProgress?.() === false) return;
+    // X menus hide the reader. Its collapsed bounds cannot identify the post in view.
+    const bounds = this.callbacks.reviewBounds?.();
+    if (bounds && bounds.bottom <= bounds.top) return;
     const { items } = this.navigationItems(feed ?? this.adapter.getFeedItems());
-    const target = this.selectViewportHandle(items, "nearest", this.callbacks.reviewBounds?.());
+    const target = this.selectViewportHandle(items, "nearest", bounds);
     if (target?.id !== this.focusedHandle?.id || target?.element !== this.focusedHandle?.element) {
       this.focusReviewedPost(target);
     }
