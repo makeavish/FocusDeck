@@ -41,6 +41,7 @@ export class OverlayController {
   private readonly reader: Reader;
   private column: HTMLElement | null = null;
   private focused: HTMLElement | null = null;
+  private reviewing = false;
   private readonly resize = new ResizeObserver(() => this.scheduleLayout());
   private frame = 0;
   private prompt = false;
@@ -84,6 +85,11 @@ export class OverlayController {
     if (!event.composedPath().includes(this.reader.root)) this.reader.dismissMenu();
   };
 
+  get reviewBounds() {
+    // The host starts below X’s sticky tabs. The controls cover the bottom of the feed.
+    return { top: this.host.getBoundingClientRect().top, bottom: this.reader.root.getBoundingClientRect().top };
+  }
+
   readonly scheduleLayout = (): void => {
     if (this.frame) return;
     this.frame = window.requestAnimationFrame(() => {
@@ -123,7 +129,8 @@ export class OverlayController {
       if (!this.reader.root.hidden) {
         const surface = readingSurface(main);
         this.reader.root.style.setProperty("--bottom-nav-height", `${viewportBottom - bottom}px`);
-        const overlaps = rect && rect.bottom > bottom - this.reader.root.offsetHeight;
+        // In review a neighboring post can run under the controls even when the selected one ends higher.
+        const overlaps = this.reviewing || (rect && rect.bottom > bottom - this.reader.root.offsetHeight);
         this.reader.root.style.colorScheme = surface.colorScheme;
         this.reader.root.style.background = overlaps ? surface.background : "";
         this.reader.root.style.pointerEvents = overlaps ? "auto" : "";
@@ -146,6 +153,7 @@ export class OverlayController {
       this.chooser.root.hidden = true;
     }
     this.focused = view?.focusedHandle?.element ?? null;
+    this.reviewing = Boolean(finish);
     this.reader.update(view, finish);
     this.scheduleLayout();
   }

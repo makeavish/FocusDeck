@@ -35,6 +35,7 @@ interface EngineCallbacks {
   onWaitingForDailySlot?: () => void;
   onDailyUsageUpdated?: (usage: DailyUsage) => void;
   canCountProgress?: () => boolean;
+  reviewBounds?: () => { top: number; bottom: number };
   onError?: (message: string) => void;
 }
 
@@ -61,6 +62,7 @@ export class DeckEngine {
   private observerCleanup: (() => void) | null = null;
   private scrollRafId = 0;
   private feedScrollOffsets: number[] = [];
+  private reviewFollowsScroll = false;
   private persistTimerId: number | null = null;
   private firstViewRetryId: number | null = null;
   private routePauseReason: PauseReason = null;
@@ -282,6 +284,7 @@ export class DeckEngine {
     this.clearFocusMarkers();
     this.state = null;
     this.focusedHandle = null;
+    this.reviewFollowsScroll = false;
     await this.pendingFocus;
     for (const view of this.unsettledViews.values()) await this.releaseView(view);
   }
@@ -317,11 +320,15 @@ export class DeckEngine {
     }
     this.generation += 1;
     this.routePauseReason = null;
+    const restoreId = this.reviewFollowsScroll && !this.focusedHandle ? this.state.snapshot.focusedPostId : null;
+    if (restoreId) this.focusedHandle = this.findHandleById(restoreId);
+    this.reviewFollowsScroll = false;
     this.state.snapshot.phase = transitionSessionPhase(this.state.snapshot.phase, { type: "resume" });
     this.state.snapshot.pauseReason = null;
     this.state.snapshot.updatedAt = Date.now();
     this.persistSoon();
     this.emit();
+    if (restoreId && this.focusedHandle) this.scrollToPost(this.focusedHandle);
   }
 
   hasRoutePause(): boolean {
@@ -341,8 +348,8 @@ export class DeckEngine {
     const { items, index, reviewing } = this.navigationItems(feedItems);
     return {
       navigation: {
-        canPrevious: index > 0 || (reviewing && index < 0 && items.length > 0),
-        canNext: !reviewing || (index >= 0 && index < items.length - 1)
+        canPrevious: index > 0,
+        canNext: !reviewing || index < items.length - 1
       },
       snapshot: this.cloneSnapshot(this.state.snapshot),
       focusedHandle,
@@ -371,9 +378,11 @@ export class DeckEngine {
       const key = this.getProgressKey(item);
       return key && (!seen || seen.has(key) || seen.has(item.id));
     });
-    const currentId = this.getFocusedPostId();
+    const currentId = reviewing ? this.focusedHandle?.id : this.getFocusedPostId();
     let index = items.findIndex(item => item.id === currentId && item.element === this.focusedHandle?.element);
     if (index < 0) index = items.findIndex(item => item.id === currentId);
+    // Past the seen posts, Previous returns to the last one and Next stays disabled.
+    if (reviewing && index < 0) index = items.length;
     return { items, index, reviewing };
   }
 
@@ -381,33 +390,59 @@ export class DeckEngine {
     if (!this.state || this.callbacks.canCountProgress?.() === false) return false;
     const { items, index, reviewing } = this.navigationItems(this.adapter.getFeedItems());
     if (!items.length || (!reviewing && this.getPhase() !== "active")) return false;
-    const target = items[reviewing && index < 0 && direction === -1 ? items.length - 1 : index + direction];
+    const target = items[index + direction];
     if (!target) {
       if (!reviewing && direction === 1) this.adapter.triggerLazyLoad?.(items[items.length - 1]);
       return false;
     }
     if (!reviewing) return this.applyFocusedHandle(target, "navigate");
-
-    // Moving inside a finished session must never reserve a view or recreate its saved session.
-    this.focusedHandle = target;
-    this.state.snapshot.focusedPostId = target.id;
-    this.adapter.focusItem(target);
-    this.feedScrollOffsets = this.getFeedScrollOffsets();
-    this.emit();
+    // Apply the target's scroll margins before asking X to position it.
+    this.reviewFollowsScroll = false;
+    this.focusReviewedPost(target);
+    this.scrollToPost(target);
     return true;
+  }
+
+  private scrollToPost(target: PostHandle): void {
+    this.adapter.focusItem(target);
+    // Ignore the scroll event produced by centering this explicit selection.
+    this.feedScrollOffsets = this.getFeedScrollOffsets();
+  }
+
+  reconcileReviewFocus(feed?: PostHandle[]): void {
+    // X may mount the rows under the viewport after the scroll event has already fired.
+    if (!this.reviewFollowsScroll || !this.canReview() || this.callbacks.canCountProgress?.() === false) return;
+    // X menus hide the reader. Its collapsed bounds cannot identify the post in view.
+    const bounds = this.callbacks.reviewBounds?.();
+    if (bounds && bounds.bottom <= bounds.top) return;
+    const { items } = this.navigationItems(feed ?? this.adapter.getFeedItems());
+    const target = this.selectViewportHandle(items, "nearest", bounds);
+    if (target?.id !== this.focusedHandle?.id || target?.element !== this.focusedHandle?.element) {
+      this.focusReviewedPost(target);
+    }
+  }
+
+  private focusReviewedPost(target: PostHandle | null): void {
+    if (!this.state) return;
+    // Offscreen posts can't receive actions. Keep the last real ID for a daily-limit reset.
+    this.focusedHandle = target;
+    if (target) this.state.snapshot.focusedPostId = target.id;
+    this.emit();
   }
 
   private getProgressKey(handle: PostHandle): string | null {
     return this.adapter.getProgressKey ? this.adapter.getProgressKey(handle) : handle.id;
   }
 
-  private selectViewportHandle(handles: PostHandle[], selection: ViewportSelection): PostHandle | null {
+  private selectViewportHandle(
+    handles: PostHandle[], selection: ViewportSelection, { top, bottom } = { top: 0, bottom: window.innerHeight }
+  ): PostHandle | null {
     const fromTop = selection === "first" || this.getFeedScrollOffsets().every((offset) => offset <= 2);
-    const center = window.innerHeight / 2;
+    const center = (top + bottom) / 2;
     let best: { handle: PostHandle; score: number; left: number } | null = null;
     for (const handle of handles) {
       const rect = handle.element.getBoundingClientRect();
-      if (rect.bottom <= 0 || rect.top >= window.innerHeight || rect.height <= 20 || !this.getProgressKey(handle)) continue;
+      if (rect.bottom <= top || rect.top >= bottom || rect.height <= 20 || !this.getProgressKey(handle)) continue;
       // While reading a tall post its midpoint can be far offscreen even though it fills the viewport.
       if (!fromTop && rect.top <= center && rect.bottom > center) return handle;
       const score = fromTop ? rect.top : Math.abs(rect.top + rect.height / 2 - center);
@@ -607,9 +642,7 @@ export class DeckEngine {
       }
       // Browsers restore scroll positions, sometimes leaving just a sliver of the first card visible.
       if (selection === "navigate" || selection === "first") {
-        this.adapter.focusItem(handle);
-        // Ignore the scroll event produced by centering this explicit selection.
-        this.feedScrollOffsets = this.getFeedScrollOffsets();
+        this.scrollToPost(handle);
       }
       if (isNew || pendingPresentation) {
         this.emit();
@@ -695,6 +728,7 @@ export class DeckEngine {
     this.state.snapshot.phase = transitionSessionPhase(this.state.snapshot.phase, { type: "complete" });
     this.state.snapshot.pauseReason = "limit";
     this.state.snapshot.updatedAt = Date.now();
+    this.attachWindowTracking();
 
     const summary: SessionSummary = {
       reason,
@@ -738,7 +772,11 @@ export class DeckEngine {
         this.feedScrollOffsets = offsets;
         const lostFocus = resized && !this.isHandleVisible(this.focusedHandle);
         resized = false;
-        if ((moved || lostFocus) && generation === this.generation) await this.focusNearestToViewportCenter();
+        if ((!moved && !lostFocus) || generation !== this.generation) return;
+        if (this.canReview()) {
+          this.reviewFollowsScroll = true;
+          this.reconcileReviewFocus();
+        } else await this.focusNearestToViewportCenter();
       });
       this.scrollRafId = frame;
     };

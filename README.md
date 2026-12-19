@@ -23,7 +23,7 @@ See your X feed one post at a time. Choose how many posts you want, read them, a
 - **Choose a session.** Pick 10, 20, 30 or a custom number of posts. The choices adjust to what’s left today. The feed stays covered while you choose. You can still open Chat, Notifications or the composer.
 - **Read one post at a time.** The count below the post tracks how many different posts you’ve seen. Hover over it or use Tab to reveal the controls. Touch devices show the controls all the time.
 - **Take a detour.** Open a thread or media and return to the same post if it’s still loaded. Replies and repeat visits within a session don’t count.
-- **Finish when you’re ready.** Choose **End** or reach your target. You can still step through loaded posts you’ve seen. **Close tab** is a separate action.
+- **Finish when you’re ready.** Choose **End** or reach your target. You can scroll back through posts you’ve already seen while X keeps them loaded. New posts stay hidden. **Close tab** is a separate action.
 - **Come back later.** Reloading restores your post when it’s available. If the feed has changed or you reopen a closed session, choose **Resume session** or **End session**. Resume goes straight to your last post or the first new one.
 
 ## Keyboard shortcuts
@@ -51,6 +51,10 @@ Open Settings from the toolbar icon, the chooser’s gear or **More actions**.
 Preferences, session IDs and counts stay in your browser. FocusDeck has no analytics or account. Bookmark and feedback actions use X’s own controls.
 
 ## What's new
+
+### 1.1.3
+
+- Scroll back through posts you’ve seen after you finish a session or hit your daily limit. The controls follow the post you’re reading. New posts stay hidden and your count stays the same.
 
 ### 1.1.2
 
@@ -131,10 +135,10 @@ Docs: [architecture](docs/architecture.md), [privacy policy](docs/privacy-policy
 
 - Check both X layouts with the unpacked Chrome and Firefox builds. Keep Chat, Notifications and the composer usable before starting and at the daily limit.
 - Clear Custom and type `3`. Check the button says **Read 3 posts**. Delay the timeline and verify the draft survives Retry.
-- Use the mouse, touch and keyboard to move between posts. Check long posts, zoom, a screen reader, reduced motion and dark mode. Only the focused post should be readable.
+- Use the mouse, touch and keyboard to move between posts. Check long posts, zoom, a screen reader, reduced motion and dark mode. During a session only the focused post should be readable.
 - Open a thread and go back while X is still repainting. Replies must never count. Resume a closed session with the last post missing. One click should open a new post and count it once.
 - Check the bookmark command on an already saved post. Check that both the button and the X shortcut send feedback once and leave X’s Undo accessible.
-- End early, reach the target and hit the daily cap. Review seen posts without changing the count. Repeated Next must leave the tab open.
+- End early, reach the target and hit the daily cap. Scroll back through seen posts and use the arrows. Check the count stays fixed, new posts stay hidden and repeated Next leaves the tab open.
 - Race two tabs for the last view. Reset the count and check that completed sessions stay finished. Verify midnight and limit edits update open tabs.
 - Try a daily limit draft while changing appearance and Following. Cancel it and check the saved limit. Forget closed sessions and verify an open tab is unaffected.
 - Check ad hiding, distraction controls and the toolbar shortcut to Settings.
@@ -157,7 +161,7 @@ npm run release:firefox
 **Outputs:**
 
 - `dist/firefox/manifest.json` and `dist/firefox/content.js`
-- `release/focusdeck-firefox-v1.1.2.zip` with `npm run pack:firefox`
-- `release/focusdeck-source-v1.1.2.zip` with `npm run pack:source` or `npm run pack`
+- `release/focusdeck-firefox-v1.1.3.zip` with `npm run pack:firefox`
+- `release/focusdeck-source-v1.1.3.zip` with `npm run pack:source` or `npm run pack`
 
 All source is human-readable (`.ts`, `.html`, `.css`). Minified files are generated only in `dist/` during the build.
